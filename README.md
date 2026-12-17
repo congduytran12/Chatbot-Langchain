@@ -1,51 +1,78 @@
 # Chatbot Simple Implementations With Langchain And Streamlit
 
-Langchain is a powerful library designed to streamline the development of applications using Large Language Models (LLMs). \
-It provides a comprehensive integration of various components, simplifying the process of combining them to create powerful applications.
+Five small chatbots built with [LangChain](https://www.langchain.com/) and [Streamlit](https://streamlit.io/). Each one runs either on a **local open-source model through Ollama** (Llama 3.2, Llama 3.1, Qwen 2.5, DeepSeek-R1) or on a **hosted model through the Groq API**, and you choose the model in the sidebar.
 
-## Sample chatbot features
-Here are some features of chatbot implementations using Langchain and Streamlit:
--  **Basic Chatbot** \
-  Engage in interactive conversations with the LLM.
+## Chatbots
 
-- **Context aware chatbot** \
-  A chatbot that remembers previous conversations and provides responses accordingly.
+- **Basic Chatbot**: talks to the LLM, one question at a time.
+- **Context aware chatbot**: remembers the conversation and answers accordingly.
+- **Chatbot with Internet Access**: a ReAct agent that searches the web (DuckDuckGo) to answer questions about recent events.
+- **Chat with your documents**: upload PDFs and ask questions about them (retrieval-augmented generation, with the pages it used shown as references).
+- **Chat with Websites**: add web pages and ask questions about their content.
 
--  **Chatbot with Internet Access** \
-  An internet-enabled chatbot capable of answering user queries about recent events.
+## Models
 
--  **Chat with your documents** \
-  Empower the chatbot with the ability to access custom documents, enabling it to provide answers to user queries based on the referenced information.
+| Where | Models | Notes |
+|---|---|---|
+| Ollama (local) | `llama3.2:3b`, `llama3.1:8b`, `qwen2.5:7b`, `deepseek-r1:8b` | The sidebar lists the ones you have pulled. DeepSeek-R1's `<think>` reasoning is hidden and only the answer is shown. |
+| Groq API | whatever your key can use | The app asks Groq which models exist when you enter a key, so it keeps working when Groq retires a model. |
 
+Groq retires models often, see [their deprecation list](https://console.groq.com/docs/deprecations). When this project was started it was used with DeepSeek-R1 and Llama 4 on Groq, and both have since been shut down there. To run DeepSeek-R1 today, use it locally through Ollama.
 
--  **Chat with Websites** \
-  Enable the chatbot to interact with website contents.
+## Setup
 
-## How to setup the environment
+Python 3.11 to 3.13.
 
-### Install the dependencies
-```shell 
+```shell
 pip install -r requirements.txt
 ```
 
-### Install Ollama
-Go to https://ollama.com/download/ to install Ollama based on your OS
+### Local models with Ollama
 
-### Install Ollama models
-```shell 
-ollama pull llama3.1 && ollama pull llama3.2
-```
+1. Install Ollama from https://ollama.com/download
+2. Pull the models you want:
 
-### Obtain Groq API Key
-Go to https://console.groq.com/keys to get Groq API Key
-
-### Run the chatbot locally
-Run the command ```streamlit run app.py``` and go to http://localhost:8501 to display the chatbot
-
-### Run the chatbot with Docker
-Run the command 
 ```shell
-docker build -t chatbot-langchain .
-docker run -p 8501:8501 chatbot-langchain
+ollama pull llama3.2:3b && ollama pull qwen2.5:7b      # add llama3.1:8b and deepseek-r1:8b if you like
 ```
-Then, go to http://localhost:8501 to display the chatbot
+
+### Groq API
+
+Create a key at https://console.groq.com/keys and paste it into the sidebar when you choose "Groq API".
+
+### Run
+
+```shell
+streamlit run app.py
+```
+
+Open http://localhost:8501.
+
+### Run with Docker
+
+```shell
+docker compose up --build
+```
+
+This starts the app, an Ollama server and a one-off job that downloads `llama3.2:3b` and `qwen2.5:7b` into a volume (a few GB, only the first time). Choose other models with `OLLAMA_MODELS="llama3.2:3b deepseek-r1:8b" docker compose up`. To use only Groq, `docker build -t chatbot-langchain . && docker run -p 8501:8501 chatbot-langchain` is enough.
+
+## Tests
+
+```shell
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+The tests do not need Ollama or a Groq key: they check that every page loads (with and without Ollama running), the model selection and the reasoning filter, the retrieval chain and the agent loop with fake models.
+
+## Project layout
+
+```
+app.py                    home page
+pages/                    one file per chatbot
+utils.py                  model selection (Ollama / Groq), chat history, embeddings
+streaming.py              streams tokens to the page
+prompts.py                ReAct prompt of the internet chatbot
+tests/                    pytest
+Dockerfile, docker-compose.yml
+```

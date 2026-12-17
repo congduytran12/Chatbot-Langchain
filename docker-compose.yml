@@ -1,0 +1,38 @@
+# Chatbot (Streamlit) + Ollama for the local models.
+#   docker compose up --build        then open http://localhost:8501
+# The models are downloaded once into the `ollama` volume and reused on later starts.
+# Change the list with: OLLAMA_MODELS="llama3.2:3b qwen2.5:7b deepseek-r1:8b" docker compose up
+services:
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama:/root/.ollama
+    ports:
+      - "11434:11434"
+
+  pull-models:
+    image: ollama/ollama:latest
+    depends_on:
+      - ollama
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODELS: ${OLLAMA_MODELS:-llama3.2:3b qwen2.5:7b}
+    entrypoint: ["/bin/sh", "-c"]
+    # waits until the server answers, then pulls each model (a model already present is not downloaded again)
+    command:
+      - |
+        until ollama list >/dev/null 2>&1; do sleep 1; done
+        for m in $$OLLAMA_MODELS; do ollama pull "$$m"; done
+    restart: "no"
+
+  app:
+    build: .
+    depends_on:
+      - ollama
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    ports:
+      - "8501:8501"
+
+volumes:
+  ollama:

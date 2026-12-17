@@ -1,36 +1,16 @@
-FROM ubuntu:22.04
-
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-    python3.11 \
-    python3-pip \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
+FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install ollama
-RUN curl -L https://ollama.ai/install.sh | sh
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
 
-# Copy requirements and install Python dependencies
-COPY requirements.txt /app/
-RUN pip3 install -r requirements.txt
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy application files
-COPY . /app/
+COPY . .
 
-# Expose ports for both Streamlit and Ollama
 EXPOSE 8501
-EXPOSE 11434
+HEALTHCHECK CMD python -c "import urllib.request as u; u.urlopen('http://localhost:8501/_stcore/health')" || exit 1
 
-# Create a startup script
-RUN echo '#!/bin/bash\n\
-    ollama serve & \n\
-    sleep 5 && \
-    ollama pull llama3.1 && \
-    ollama pull llama3.2 && \
-    streamlit run app.py --server.port=8501 --server.address=0.0.0.0\n\
-    ' > /app/start.sh && chmod +x /app/start.sh
-
-# Set the startup script as the entrypoint
-ENTRYPOINT ["/app/start.sh"]
+CMD ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0"]
