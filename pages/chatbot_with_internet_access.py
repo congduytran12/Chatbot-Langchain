@@ -1,11 +1,11 @@
 import utils
 import streamlit as st
+from prompts import REACT_CHAT_PROMPT
 
-from langchain import hub
-from langchain.memory import ConversationBufferMemory
+from langchain_classic.memory import ConversationBufferMemory
 from langchain_community.tools import DuckDuckGoSearchRun
 from langchain_community.callbacks import StreamlitCallbackHandler
-from langchain.agents import AgentExecutor, create_react_agent
+from langchain_classic.agents import AgentExecutor, create_react_agent
 from langchain_core.tools import Tool
 
 st.set_page_config(page_title="ChatNet")
@@ -30,8 +30,8 @@ class InternetChatbot:
             )
         ]
 
-        # Get the prompt - can modify this
-        prompt = hub.pull("hwchase17/react-chat")
+        # Prompt in prompts.py - can modify this
+        prompt = REACT_CHAT_PROMPT
 
         # Setup LLM and Agent
         memory = ConversationBufferMemory(memory_key="chat_history")
@@ -51,7 +51,7 @@ class InternetChatbot:
                     {"input": user_query, "chat_history": memory.chat_memory.messages},
                     {"callbacks": [st_cb]}
                 )
-                response = result["output"]
+                response = utils.strip_think(result["output"])
                 st.session_state.messages.append({"role": "assistant", "content": response})
                 st.write(response)
                 utils.print_qa(InternetChatbot, user_query, response)

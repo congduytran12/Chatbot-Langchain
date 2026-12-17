@@ -3,8 +3,8 @@ import utils
 import streamlit as st
 from streaming import StreamHandler
 
-from langchain.memory import ConversationBufferMemory
-from langchain.chains.conversational_retrieval.base import ConversationalRetrievalChain
+from langchain_classic.memory import ConversationBufferMemory
+from langchain_classic.chains import ConversationalRetrievalChain
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_community.vectorstores import DocArrayInMemorySearch
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -31,7 +31,6 @@ class CustomDocChatbot:
             f.write(file.getvalue())
         return file_path
 
-    @st.spinner('Analyzing documents..')
     def setup_qa_chain(self, uploaded_files):
         # Load documents
         docs = []
@@ -83,7 +82,15 @@ class CustomDocChatbot:
         user_query = st.chat_input(placeholder="Ask me anything!")
 
         if uploaded_files and user_query:
-            qa_chain = self.setup_qa_chain(uploaded_files)
+            # Embedding the PDFs and creating the memory happen once per set of files (and model).
+            # Rebuilding them on every question would be slow and would forget the conversation.
+            key = (tuple((f.name, f.size) for f in uploaded_files), st.session_state.get("SELECTED_LLM"),
+                   st.session_state.get("SELECTED_GROQ_MODEL"))
+            if st.session_state.get("_doc_chain_key") != key:
+                with st.spinner('Analyzing documents..'):
+                    st.session_state["_doc_chain"] = self.setup_qa_chain(uploaded_files)
+                st.session_state["_doc_chain_key"] = key
+            qa_chain = st.session_state["_doc_chain"]
 
             utils.display_msg(user_query, 'user')
 

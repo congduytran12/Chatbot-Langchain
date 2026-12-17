@@ -2,7 +2,7 @@ import utils
 import streamlit as st
 from streaming import StreamHandler
 
-from langchain.chains.conversation.base import ConversationChain
+from langchain_classic.chains import ConversationChain
 
 st.set_page_config(page_title="Chatbot")
 st.header('Basic Chatbot')
@@ -30,7 +30,7 @@ class BasicChatbot:
                     {"input":user_query},
                     {"callbacks": [st_cb]}
                 )
-                response = result["response"]
+                response = utils.strip_think(result["response"])
                 st.session_state.messages.append({"role": "assistant", "content": response})
                 utils.print_qa(BasicChatbot, user_query, response)
 

@@ -6,11 +6,11 @@ import validators
 import streamlit as st
 from streaming import StreamHandler
 
-from langchain.memory import ConversationBufferMemory
-from langchain.chains.conversational_retrieval.base import ConversationalRetrievalChain
+from langchain_classic.memory import ConversationBufferMemory
+from langchain_classic.chains import ConversationalRetrievalChain
 
 from langchain_core.documents.base import Document
-from langchain.text_splitter import RecursiveCharacterTextSplitter
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_community.vectorstores import DocArrayInMemorySearch
 
 st.set_page_config(page_title="ChatWebsite")
@@ -32,9 +32,10 @@ class ChatbotWeb:
             headers = {
                 'User-Agent': 'Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:88.0) Gecko/20100101 Firefox/88.0'
                 }
-            response = requests.get(final_url, headers=headers)
+            response = requests.get(final_url, headers=headers, timeout=30)
+            response.raise_for_status()
             content = response.text
-        except Exception as e:
+        except Exception:
             traceback.print_exc()
         return content
 
@@ -43,11 +44,13 @@ class ChatbotWeb:
         # Scrape and load documents
         docs = []
         for url in websites:
-            docs.append(Document(
-                page_content=_self.scrape_website(url),
-                metadata={"source":url}
-                )
-            )
+            page = _self.scrape_website(url)
+            if not page.strip():
+                st.sidebar.error(f"Could not read {url}")
+                continue
+            docs.append(Document(page_content=page, metadata={"source": url}))
+        if not docs:
+            return None
 
         # Split documents and store in vector db
         text_splitter = RecursiveCharacterTextSplitter(
@@ -113,7 +116,17 @@ class ChatbotWeb:
             st.sidebar.info("Websites - \n - {}".format('\n - '.join(websites)))
 
             vectordb = self.setup_vectordb(websites)
-            qa_chain = self.setup_qa_chain(vectordb)
+            if vectordb is None:
+                st.error("None of the websites could be read. Check the URLs and try again.")
+                st.stop()
+            # Build the chain once per set of websites (and model); a new chain on every rerun would
+            # start with an empty memory and forget the conversation.
+            key = (tuple(sorted(websites)), st.session_state.get("SELECTED_LLM"),
+                   st.session_state.get("SELECTED_GROQ_MODEL"))
+            if st.session_state.get("_web_chain_key") != key:
+                st.session_state["_web_chain"] = self.setup_qa_chain(vectordb)
+                st.session_state["_web_chain_key"] = key
+            qa_chain = st.session_state["_web_chain"]
 
             user_query = st.chat_input(placeholder="Ask me anything!")
             if websites and user_query:
@@ -126,7 +139,7 @@ class ChatbotWeb:
                         {"question":user_query},
                         {"callbacks": [st_cb]}
                     )
-                    response = result["answer"]
+                    response = utils.strip_think(result["answer"])
                     st.session_state.messages.append({"role": "assistant", "content": response})
                     utils.print_qa(ChatbotWeb, user_query, response)
 

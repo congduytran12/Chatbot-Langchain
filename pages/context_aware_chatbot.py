@@ -2,8 +2,8 @@ import utils
 import streamlit as st
 from streaming import StreamHandler
 
-from langchain.chains.conversation.base import ConversationChain
-from langchain.memory import ConversationBufferMemory
+from langchain_classic.chains import ConversationChain
+from langchain_classic.memory import ConversationBufferMemory
 
 st.set_page_config(page_title="Context aware chatbot")
 st.header('Context aware chatbot')
@@ -33,7 +33,7 @@ class ContextChatbot:
                     {"input":user_query},
                     {"callbacks": [st_cb]}
                 )
-                response = result["response"]
+                response = utils.strip_think(result["response"])
                 st.session_state.messages.append({"role": "assistant", "content": response})
                 utils.print_qa(ContextChatbot, user_query, response)
 
