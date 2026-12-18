@@ -6,7 +6,6 @@ import validators
 import streamlit as st
 from streaming import StreamHandler
 
-from langchain_classic.memory import ConversationBufferMemory
 from langchain_classic.chains import ConversationalRetrievalChain
 
 from langchain_core.documents.base import Document
@@ -69,18 +68,10 @@ class ChatbotWeb:
             search_kwargs={'k':2, 'fetch_k':4}
         )
 
-        # Setup memory for contextual conversation        
-        memory = ConversationBufferMemory(
-            memory_key='chat_history',
-            output_key='answer',
-            return_messages=True
-        )
-
         # Setup QA chain
         qa_chain = ConversationalRetrievalChain.from_llm(
             llm=self.llm,
             retriever=retriever,
-            memory=memory,
             return_source_documents=True,
             verbose=False
         )
@@ -119,14 +110,16 @@ class ChatbotWeb:
             if vectordb is None:
                 st.error("None of the websites could be read. Check the URLs and try again.")
                 st.stop()
-            # Build the chain once per set of websites (and model); a new chain on every rerun would
-            # start with an empty memory and forget the conversation.
+            # Build the chain once per set of websites (and model); the conversation starts afresh
+            # whenever that set changes.
             key = (tuple(sorted(websites)), st.session_state.get("SELECTED_LLM"),
                    st.session_state.get("SELECTED_GROQ_MODEL"))
             if st.session_state.get("_web_chain_key") != key:
                 st.session_state["_web_chain"] = self.setup_qa_chain(vectordb)
                 st.session_state["_web_chain_key"] = key
+                utils.reset_history("website")
             qa_chain = st.session_state["_web_chain"]
+            history = utils.get_history("website")
 
             user_query = st.chat_input(placeholder="Ask me anything!")
             if websites and user_query:
@@ -136,10 +129,11 @@ class ChatbotWeb:
                 with st.chat_message("assistant"):
                     st_cb = StreamHandler(st.empty())
                     result = qa_chain.invoke(
-                        {"question":user_query},
+                        {"question": user_query, "chat_history": history},
                         {"callbacks": [st_cb]}
                     )
                     response = utils.strip_think(result["answer"])
+                    utils.remember(history, user_query, response)
                     st.session_state.messages.append({"role": "assistant", "content": response})
                     utils.print_qa(ChatbotWeb, user_query, response)
 

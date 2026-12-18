@@ -2,7 +2,8 @@ import utils
 import streamlit as st
 from streaming import StreamHandler
 
-from langchain_classic.chains import ConversationChain
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
 
 st.set_page_config(page_title="Chatbot")
 st.header('Basic Chatbot')
@@ -15,8 +16,11 @@ class BasicChatbot:
         self.llm = utils.configure_llm()
     
     def setup_chain(self):
-        chain = ConversationChain(llm=self.llm, verbose=False)
-        return chain
+        prompt = ChatPromptTemplate.from_messages([
+            ("system", "You are a friendly, helpful assistant."),
+            ("human", "{input}"),
+        ])
+        return prompt | self.llm | StrOutputParser()
     
     @utils.enable_chat_history
     def main(self):
@@ -30,7 +34,7 @@ class BasicChatbot:
                     {"input":user_query},
                     {"callbacks": [st_cb]}
                 )
-                response = utils.strip_think(result["response"])
+                response = utils.strip_think(result)
                 st.session_state.messages.append({"role": "assistant", "content": response})
                 utils.print_qa(BasicChatbot, user_query, response)
 

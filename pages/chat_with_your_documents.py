@@ -3,9 +3,7 @@ import utils
 import streamlit as st
 from streaming import StreamHandler
 
-from langchain_classic.memory import ConversationBufferMemory
 from langchain_classic.chains import ConversationalRetrievalChain
-from langchain_community.document_loaders import PyPDFLoader
 from langchain_community.vectorstores import DocArrayInMemorySearch
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
@@ -21,23 +19,9 @@ class CustomDocChatbot:
         self.llm = utils.configure_llm()
         self.embedding_model = utils.configure_embedding_model()
 
-    def save_file(self, file):
-        folder = 'tmp'
-        if not os.path.exists(folder):
-            os.makedirs(folder)
-        
-        file_path = f'./{folder}/{file.name}'
-        with open(file_path, 'wb') as f:
-            f.write(file.getvalue())
-        return file_path
-
     def setup_qa_chain(self, uploaded_files):
         # Load documents
-        docs = []
-        for file in uploaded_files:
-            file_path = self.save_file(file)
-            loader = PyPDFLoader(file_path)
-            docs.extend(loader.load())
+        docs = utils.load_pdf_documents(uploaded_files)
         
         # Split documents and store in vector db
         text_splitter = RecursiveCharacterTextSplitter(
@@ -53,18 +37,10 @@ class CustomDocChatbot:
             search_kwargs={'k':2, 'fetch_k':4}
         )
 
-        # Setup memory for contextual conversation        
-        memory = ConversationBufferMemory(
-            memory_key='chat_history',
-            output_key='answer',
-            return_messages=True
-        )
-
         # Setup LLM and QA chain
         qa_chain = ConversationalRetrievalChain.from_llm(
             llm=self.llm,
             retriever=retriever,
-            memory=memory,
             return_source_documents=True,
             verbose=False
         )
@@ -82,25 +58,28 @@ class CustomDocChatbot:
         user_query = st.chat_input(placeholder="Ask me anything!")
 
         if uploaded_files and user_query:
-            # Embedding the PDFs and creating the memory happen once per set of files (and model).
-            # Rebuilding them on every question would be slow and would forget the conversation.
+            # Embedding the PDFs happens once per set of files (and model).
+            # Rebuilding them on every question would be slow.
             key = (tuple((f.name, f.size) for f in uploaded_files), st.session_state.get("SELECTED_LLM"),
                    st.session_state.get("SELECTED_GROQ_MODEL"))
             if st.session_state.get("_doc_chain_key") != key:
                 with st.spinner('Analyzing documents..'):
                     st.session_state["_doc_chain"] = self.setup_qa_chain(uploaded_files)
                 st.session_state["_doc_chain_key"] = key
+                utils.reset_history("documents")
             qa_chain = st.session_state["_doc_chain"]
+            history = utils.get_history("documents")
 
             utils.display_msg(user_query, 'user')
 
             with st.chat_message("assistant"):
                 st_cb = StreamHandler(st.empty())
                 result = qa_chain.invoke(
-                    {"question":user_query},
+                    {"question": user_query, "chat_history": history},
                     {"callbacks": [st_cb]}
                 )
-                response = result["answer"]
+                response = utils.strip_think(result["answer"])
+                utils.remember(history, user_query, response)
                 st.session_state.messages.append({"role": "assistant", "content": response})
                 utils.print_qa(CustomDocChatbot, user_query, response)
 
