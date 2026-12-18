@@ -1,5 +1,6 @@
 import os
 import re
+import tempfile
 
 import groq
 import ollama
@@ -8,6 +9,7 @@ from streamlit.logger import get_logger
 from langchain_groq import ChatGroq
 from langchain_ollama import ChatOllama
 from langchain_core.embeddings import Embeddings
+from langchain_core.messages import AIMessage, HumanMessage
 
 logger = get_logger('Langchain-Chatbot')
 
@@ -63,6 +65,43 @@ def installed_ollama_models():
         return None
 
 
+HISTORY_PREFIX = "_history"
+
+
+def get_history(name):
+    """The conversation so far as LangChain messages, kept per browser session (never shared between users)."""
+    return st.session_state.setdefault(HISTORY_PREFIX + "_" + name, [])
+
+
+def reset_history(name):
+    st.session_state[HISTORY_PREFIX + "_" + name] = []
+
+
+def remember(history, question, answer):
+    history.append(HumanMessage(question))
+    history.append(AIMessage(answer))
+
+
+def load_pdf_documents(files):
+    """Read uploaded PDFs (objects with .name and .getvalue()) into documents.
+
+    Each file is written to a private temporary folder that is deleted afterwards, so two sessions
+    (or two files with the same name) never overwrite each other and nothing stays on disk.
+    """
+    from langchain_community.document_loaders import PyPDFLoader
+
+    docs = []
+    with tempfile.TemporaryDirectory() as folder:
+        for i, file in enumerate(files):
+            sub = os.path.join(folder, str(i))
+            os.makedirs(sub)
+            path = os.path.join(sub, os.path.basename(file.name) or "upload.pdf")
+            with open(path, "wb") as f:
+                f.write(file.getvalue())
+            docs.extend(PyPDFLoader(path).load())
+    return docs
+
+
 # decorator
 def enable_chat_history(func):
 
@@ -71,6 +110,8 @@ def enable_chat_history(func):
     if "current_page" not in st.session_state:
         st.session_state["current_page"] = current_page
     if st.session_state["current_page"] != current_page:
+        for key in [k for k in st.session_state if str(k).startswith(HISTORY_PREFIX)]:
+            del st.session_state[key]
         try:
             st.cache_resource.clear()
             del st.session_state["current_page"]

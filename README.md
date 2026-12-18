@@ -5,7 +5,7 @@ Five small chatbots built with [LangChain](https://www.langchain.com/) and [Stre
 ## Chatbots
 
 - **Basic Chatbot**: talks to the LLM, one question at a time.
-- **Context aware chatbot**: remembers the conversation and answers accordingly.
+- **Context aware chatbot**: remembers the conversation (kept per browser session, not shared between users) and answers accordingly.
 - **Chatbot with Internet Access**: a ReAct agent that searches the web (DuckDuckGo) to answer questions about recent events.
 - **Chat with your documents**: upload PDFs and ask questions about them (retrieval-augmented generation, with the pages it used shown as references).
 - **Chat with Websites**: add web pages and ask questions about their content.
