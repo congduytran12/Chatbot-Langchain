@@ -96,13 +96,21 @@ def test_gather_uses_the_knowledge_and_the_web_and_reports_a_failed_search(monke
 def test_web_search_turns_results_into_passages(monkeypatch):
     import ddgs
 
+    calls = []
+
     class FakeDDGS:
-        def text(self, query, max_results):
+        def text(self, query, max_results, backend="auto"):
+            calls.append(backend)
             assert query == "q" and max_results == assistant.WEB_RESULTS
-            return [{"title": "T", "href": "https://t", "body": "body"}, {"title": "empty", "href": "https://e", "body": ""}]
+            if backend == "auto":
+                return [{"title": "T", "href": "https://t", "body": "body"},
+                        {"title": "empty", "href": "https://e", "body": ""}]
+            return []
 
     monkeypatch.setattr(ddgs, "DDGS", FakeDDGS)
+    # the general engines found nothing, so any engine is asked
     assert assistant.web_search("q") == [{"label": "T (https://t)", "text": "body", "kind": "web"}]
+    assert calls == [assistant.WEB_BACKENDS, "auto"]
 
 
 # ---- the page itself ------------------------------------------------------------------------------------------
