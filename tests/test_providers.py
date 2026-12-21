@@ -213,3 +213,11 @@ def test_a_page_answers_through_the_providers_and_skips_one_that_is_rate_limited
     assert [m.markdown[0].value if m.markdown else None for m in at.chat_message][-1] == "Xin chào, mình là bot."
     assert fake.paths() == ["/groq", "/gemini"]
     assert fake.seen[-1][2]["model"] == "gemini-3.8-flash"
+
+
+def test_the_model_remembers_which_provider_answered(fake):
+    fake.plan = {"/a": failing(500), "/b": answer("from b")}
+    model = chat(fake, "a", "b")
+    assert model.answered_by == ""
+    model.invoke("hi")
+    assert model.answered_by == "b"
