@@ -3,6 +3,8 @@
 
   Groq:    GROQ_API_KEY=gsk_... python -m pytest tests/test_live.py -v
            (GROQ_TEST_MODEL=... picks the model; by default the first one the key can use)
+  Any of GROQ_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY, CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID also runs the
+           failover test (the providers the pages use, asked in turn)
   Ollama:  start Ollama, run `ollama pull llama3.2:3b`, then the same command
 
 The Groq RAG test also downloads the small fastembed embedding model on its first run.
@@ -17,6 +19,7 @@ from langchain_groq import ChatGroq
 from langchain_ollama import ChatOllama
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
+import providers
 import utils
 
 pytestmark = pytest.mark.live
@@ -73,3 +76,13 @@ def test_document_chat_answers_from_the_document_with_real_embeddings_and_model(
     result = chain.invoke({"question": "What time does the Harbor Cafe open on weekdays?", "chat_history": []})
     assert "7:45" in utils.strip_think(result["answer"])
     assert result["source_documents"][0].metadata["source"] == "cafe.pdf"
+
+
+@pytest.mark.skipif(not providers.configured(os.environ.get), reason="no provider key is set")
+def test_failover_model_answers_and_streams_through_the_configured_providers():
+    """What the pages use: the providers with a key in the environment, asked in turn."""
+    model = providers.FailoverChat(providers=providers.configured(os.environ.get))
+    assert "pong" in utils.strip_think(model.invoke("Reply with the single word: pong").content).lower()
+    pieces = [chunk.content for chunk in model.stream("Count from 1 to 5, separated by commas.")]
+    text = utils.strip_think("".join(pieces))
+    assert len(pieces) > 1 and all(str(n) in text for n in range(1, 6))
