@@ -21,7 +21,7 @@ def test_page_loads(monkeypatch, page, ollama_running):
     if ollama_running and page.startswith("pages/") and "documents" not in page and "website" not in page:
         assert at.chat_input, "chat box should be present"
     if not ollama_running and page.startswith("pages/"):
-        assert any("Groq API key" in e.value for e in at.error), "without Ollama the Groq key is requested"
+        assert any("Groq API key" in e.value for e in at.info), "without Ollama the Groq key is requested"
 
 
 def test_ollama_models_in_radio_come_from_what_is_installed(monkeypatch):
