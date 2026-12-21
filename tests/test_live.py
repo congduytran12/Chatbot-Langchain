@@ -12,13 +12,11 @@ The Groq RAG test also downloads the small fastembed embedding model on its firs
 import os
 
 import pytest
-from langchain_classic.chains import ConversationalRetrievalChain
 from langchain_core.documents.base import Document
-from langchain_core.vectorstores import InMemoryVectorStore
 from langchain_groq import ChatGroq
 from langchain_ollama import ChatOllama
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 
+import assistant
 import providers
 import utils
 
@@ -69,13 +67,13 @@ def test_model_streams_text_in_pieces(llm):
 def test_document_chat_answers_from_the_document_with_real_embeddings_and_model():
     docs = [Document(page_content="The Harbor Cafe opens at 7:45 am on weekdays and closes at 4 pm. "
                                   "Its owner is Marta Silva. " * 20, metadata={"source": "cafe.pdf", "page": 0})]
-    splits = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200).split_documents(docs)
-    vectordb = InMemoryVectorStore.from_documents(splits, utils.FastEmbedEmbeddings())
-    retriever = vectordb.as_retriever(search_type="mmr", search_kwargs={"k": 2, "fetch_k": 4})
-    chain = ConversationalRetrievalChain.from_llm(llm=_groq(), retriever=retriever, return_source_documents=True)
-    result = chain.invoke({"question": "What time does the Harbor Cafe open on weekdays?", "chat_history": []})
-    assert "7:45" in utils.strip_think(result["answer"])
-    assert result["source_documents"][0].metadata["source"] == "cafe.pdf"
+    store = assistant.build_knowledge(docs, utils.FastEmbedEmbeddings())
+    question = "What time does the Harbor Cafe open on weekdays?"
+    passages = assistant.search_knowledge(store, question)
+    result = _groq().invoke(assistant.build_messages([], question, passages))
+    assert "7:45" in utils.strip_think(str(result.content))
+    assert passages[0]["label"] == "cafe.pdf, page 1"
+
 
 
 @pytest.mark.skipif(not providers.configured(os.environ.get), reason="no provider key is set")

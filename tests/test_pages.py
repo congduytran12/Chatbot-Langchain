@@ -1,5 +1,5 @@
-"""Smoke test: every page starts without an exception, with a hosted provider configured, with only a local Ollama,
-and with nothing (then the visitor is asked for their own Groq key)."""
+"""The single page starts without an exception with a hosted provider configured, with only a local Ollama, and with
+nothing (then the visitor is asked for their own Groq key)."""
 import pathlib
 
 import pytest
@@ -7,10 +7,7 @@ from streamlit.testing.v1 import AppTest
 
 import utils
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-PAGES = ["app.py", "pages/basic_chatbot.py", "pages/context_aware_chatbot.py", "pages/chatbot_with_internet_access.py",
-         "pages/chat_with_your_documents.py", "pages/chat_with_website.py"]
-CHAT_PAGES = [p for p in PAGES if p.startswith("pages/") and "documents" not in p and "website" not in p]
+APP = str(pathlib.Path(__file__).resolve().parent.parent / "app.py")
 KEYS = ["GROQ_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"]
 
 
@@ -21,36 +18,31 @@ def clean_environment(monkeypatch):
     monkeypatch.setattr(utils, "installed_ollama_models", lambda: None)
 
 
-def run(page):
-    at = AppTest.from_file(str(ROOT / page), default_timeout=60).run()
+def run():
+    at = AppTest.from_file(APP, default_timeout=60).run()
     assert not at.exception, at.exception
     return at
 
 
-@pytest.mark.parametrize("page", PAGES)
-def test_page_loads_with_a_hosted_provider_and_has_nothing_to_choose(monkeypatch, page):
+def test_the_page_loads_with_hosted_providers_and_has_no_model_to_choose(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-    at = run(page)
-    assert not at.sidebar.radio and not at.sidebar.selectbox, "no model picker"
-    assert not at.sidebar.text_input, "no key box"
-    if page in CHAT_PAGES:
-        assert at.chat_input, "chat box should be present"
-        assert at.session_state["SELECTED_LLM"] == "groq,gemini"
+    at = run()
+    assert at.chat_input and at.session_state["SELECTED_LLM"] == "groq,gemini"
+    assert not at.sidebar.radio and not at.sidebar.selectbox and not at.sidebar.text_input[0].label == "Groq API Key"
+    assert [t.label for t in at.sidebar.toggle] == ["Search the web"]
+    assert at.chat_message[0].markdown[0].value == "How can I help you?"
 
 
-@pytest.mark.parametrize("page", CHAT_PAGES)
-def test_page_loads_with_only_a_local_ollama(monkeypatch, page):
+def test_the_page_loads_with_only_a_local_ollama(monkeypatch):
     monkeypatch.setattr(utils, "installed_ollama_models", lambda: {"llama3.2:3b", "qwen2.5:7b"})
-    at = run(page)
+    at = run()
     assert at.chat_input and at.session_state["SELECTED_LLM"] == "ollama"
     assert at.session_state["SELECTED_GROQ_MODEL"] == "llama3.2:3b"
-    assert not at.sidebar.radio and not at.sidebar.selectbox
 
 
-@pytest.mark.parametrize("page", [p for p in PAGES if p.startswith("pages/")])
-def test_page_asks_for_a_groq_key_when_nothing_is_configured(page):
-    at = run(page)
+def test_the_page_asks_for_a_groq_key_when_nothing_is_configured():
+    at = run()
     assert any("Groq API key" in e.value for e in at.info), "without any provider the Groq key is requested"
     assert at.sidebar.text_input[0].label == "Groq API Key"
 

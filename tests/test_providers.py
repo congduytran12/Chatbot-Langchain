@@ -4,14 +4,9 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-from langchain_classic.agents import AgentExecutor, create_react_agent
-from langchain_classic.chains import ConversationChain
-from langchain_classic.memory import ConversationBufferMemory
 from langchain_core.callbacks import BaseCallbackHandler
-from langchain_core.tools import Tool
 
 import providers
-from prompts import REACT_CHAT_PROMPT
 
 
 class Fake:
@@ -188,27 +183,15 @@ def test_retry_after_is_a_bounded_number_of_seconds():
     assert providers.retry_after_seconds(None) == providers.RATE_LIMIT_PAUSE
 
 
-def test_works_inside_a_conversation_chain_with_memory(fake):
+def test_the_whole_conversation_and_the_stop_sequences_reach_the_provider(fake):
     fake.plan = {"/a": lambda body: (200, {}, ["Nice to meet you, ", "Duy."])}
-    chain = ConversationChain(llm=chat(fake, "a"))
-    assert chain.invoke({"input": "I am Duy"})["response"] == "Nice to meet you, Duy."
-    chain.invoke({"input": "Who am I?"})
-    last_prompt = fake.seen[-1][2]["messages"][-1]["content"]
-    assert "I am Duy" in last_prompt and "Nice to meet you, Duy." in last_prompt
-
-
-def test_the_react_agent_runs_its_tool_loop_and_stops_at_the_observation(fake):
-    replies = iter(["Thought: Do I need to use a tool? Yes\nAction: Search\nAction Input: capital of France",
-                    "Thought: Do I need to use a tool? No\nFinal Answer: Paris."])
-    fake.plan = {"/a": lambda body: (200, {}, [next(replies)])}
-    calls = []
-    tool = Tool(name="Search", description="web search", func=lambda q: calls.append(q) or "Paris is the capital.")
-    memory = ConversationBufferMemory(memory_key="chat_history")
-    agent = create_react_agent(chat(fake, "a"), [tool], REACT_CHAT_PROMPT)
-    result = AgentExecutor(agent=agent, tools=[tool], memory=memory).invoke(
-        {"input": "Capital of France?", "chat_history": memory.chat_memory.messages})
-    assert calls == ["capital of France"] and result["output"] == "Paris."
-    assert fake.seen[0][2]["stop"] == ["\nObservation"]
+    from langchain_core.messages import AIMessage, HumanMessage
+    model = chat(fake, "a")
+    history = [HumanMessage("I am Duy"), AIMessage("Nice to meet you, Duy.")]
+    assert model.invoke(history + [HumanMessage("Who am I?")], stop=["\nObservation"]).content == "Nice to meet you, Duy."
+    body = fake.seen[-1][2]
+    assert [m["content"] for m in body["messages"]] == ["I am Duy", "Nice to meet you, Duy.", "Who am I?"]
+    assert body["stop"] == ["\nObservation"]
 
 
 def test_a_page_answers_through_the_providers_and_skips_one_that_is_rate_limited(fake, monkeypatch):
@@ -223,7 +206,7 @@ def test_a_page_answers_through_the_providers_and_skips_one_that_is_rate_limited
                         "GEMINI_API_URL": base + "/gemini"}.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr("utils.installed_ollama_models", lambda: None)
-    page = str(pathlib.Path(__file__).resolve().parent.parent / "pages" / "basic_chatbot.py")
+    page = str(pathlib.Path(__file__).resolve().parent.parent / "app.py")
     at = AppTest.from_file(page, default_timeout=60).run()
     at.chat_input[0].set_value("Chào bạn").run()
     assert not at.exception, at.exception

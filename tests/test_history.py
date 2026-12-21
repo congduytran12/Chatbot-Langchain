@@ -63,26 +63,6 @@ def test_history_is_per_session_and_resets_on_page_change():
     assert len(one.session_state["_history_demo"]) == 1 and len(two.session_state["_history_demo"]) == 1
 
 
-def test_switching_page_clears_the_history():
-    def script():
-        import streamlit as st
-        import utils
-
-        utils.get_history("demo").append("x")
-
-        @utils.enable_chat_history
-        def page():
-            pass
-        page()
-        st.write(len(utils.get_history("demo")))
-
-    at = AppTest.from_function(script).run()
-    assert at.markdown[-1].value.strip("`") == "1"
-    at.session_state["current_page"] = "another page"
-    at.run()
-    assert at.markdown[-1].value.strip("`") == "0"  # the page change wiped the history
-
-
 def test_pdf_loading_leaves_nothing_behind_and_keeps_same_names_apart():
     before = set(os.listdir(tempfile.gettempdir()))
     docs = utils.load_pdf_documents([Upload("report.pdf"), Upload("report.pdf")])
