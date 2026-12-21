@@ -14,5 +14,4 @@ validators==0.36.0
 fastembed==0.10.0
 pypdf==7.4.0
 ddgs==9.16.1
-docarray==0.41.0
 SQLAlchemy==2.1.10

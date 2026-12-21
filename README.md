@@ -65,7 +65,14 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-The tests do not need Ollama or a Groq key: they check that every page loads (with and without Ollama running), the model selection and the reasoning filter, the retrieval chain and the agent loop with fake models.
+The tests do not need Ollama or a Groq key: they check that every page loads (with and without Ollama running), the model selection and the reasoning filter, the retrieval chain and the agent loop with fake models. `tests/test_live.py` talks to a real model and is skipped unless one is available:
+
+```shell
+GROQ_API_KEY=gsk_... python -m pytest tests/test_live.py -v   # Groq (GROQ_TEST_MODEL picks the model)
+ollama pull llama3.2:3b && python -m pytest tests/test_live.py -v   # local Ollama
+```
+
+It checks a plain reply, token streaming and, with Groq, a document question answered through the real embeddings and model.
 
 ## Project layout
 
