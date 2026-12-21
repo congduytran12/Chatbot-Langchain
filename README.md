@@ -4,15 +4,18 @@
 
 **Live demo:** https://congduytran12-langchain-chatbots.streamlit.app. It answers with shared provider keys when the owner has set them; otherwise it asks for your own free [Groq API key](https://console.groq.com/keys) in the sidebar. Local Ollama models are only available when you run the app yourself.
 
-Five small chatbots built with [LangChain](https://www.langchain.com/) and [Streamlit](https://streamlit.io/). There is **no model to choose**: each chatbot asks several hosted providers in turn (Groq, OpenRouter, Gemini, Cloudflare Workers AI) and moves on to the next one at once when a provider fails or is rate limited. A local Ollama model is used when there is one.
+A single chat page built with [LangChain](https://www.langchain.com/) and [Streamlit](https://streamlit.io/). There is **no model to choose**: the chatbot asks several hosted providers in turn (Groq, OpenRouter, Gemini, Cloudflare Workers AI) and moves on to the next one at once when a provider fails or is rate limited. A local Ollama model is used when there is one.
 
-## Chatbots
+## What it does
 
-- **Basic Chatbot**: talks to the LLM, one question at a time.
-- **Context aware chatbot**: remembers the conversation (kept per browser session, not shared between users) and answers accordingly.
-- **Chatbot with Internet Access**: a ReAct agent that searches the web (DuckDuckGo) to answer questions about recent events.
-- **Chat with your documents**: upload PDFs and ask questions about them (retrieval-augmented generation, with the pages it used shown as references).
-- **Chat with Websites**: add web pages and ask questions about their content.
+One conversation, with the sources you turn on in the sidebar:
+
+- **Chat**: talks to the model and remembers the conversation (kept per browser session, not shared between users). "New conversation" starts afresh.
+- **Search the web**: looks the question up on DuckDuckGo and answers from what it finds.
+- **Upload PDF files**: ask questions about your documents.
+- **Add a website**: the page's text is read and searched (through r.jina.ai).
+
+Passages from the sources are numbered in the prompt, the model cites them as [1], [2], and the answer shows each one under it (file and page, or the address) so you can check it. A follow-up such as "and its price?" is first rewritten into a standalone query, so the search finds the right passages. The sources are searched before every answer (no agent deciding whether to use them), which keeps the answers predictable on any of the providers.
 
 ## Models
 
@@ -82,7 +85,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-The tests do not need Ollama or a key: they check that every page loads (with providers, with only Ollama, and with neither), the provider failover against a local fake server (429, errors, empty and broken answers, streaming, the chains and the agent on top of it), the reasoning filter, the retrieval chain and the agent loop with fake models. `tests/test_live.py` talks to a real model and is skipped unless one is available:
+The tests do not need Ollama or a key: they check that the page loads (with providers, with only Ollama, and with neither), the provider failover against a local fake server (429, errors, empty and broken answers, streaming), the single page end to end with that server (conversation memory, web search, websites, a failing provider), the passages and prompt, the reasoning filter and the PDF loading. `tests/test_live.py` talks to a real model and is skipped unless one is available:
 
 ```shell
 GROQ_API_KEY=gsk_... python -m pytest tests/test_live.py -v   # Groq (GROQ_TEST_MODEL picks the model); the other providers' keys run the failover test too
@@ -94,12 +97,11 @@ It checks a plain reply, token streaming and, with Groq, a document question ans
 ## Project layout
 
 ```
-app.py                    home page
-pages/                    one file per chatbot
+app.py                    the chat page
+assistant.py              gathers passages from the sources and builds the prompt
 providers.py              the failover chat model (Groq, OpenRouter, Gemini, Cloudflare)
 utils.py                  which providers to use, chat history, embeddings
 streaming.py              streams tokens to the page
-prompts.py                ReAct prompt of the internet chatbot
 tests/                    pytest
 Dockerfile, docker-compose.yml
 ```

@@ -4,6 +4,7 @@ import tempfile
 
 import groq
 import ollama
+import requests
 import streamlit as st
 from streamlit.logger import get_logger
 from langchain_core.embeddings import Embeddings
@@ -101,43 +102,16 @@ def load_pdf_documents(files):
     return docs
 
 
-# decorator
-def enable_chat_history(func):
-
-    # to clear chat history after switching chatbot
-    current_page = func.__qualname__
-    if "current_page" not in st.session_state:
-        st.session_state["current_page"] = current_page
-    if st.session_state["current_page"] != current_page:
-        for key in [k for k in st.session_state if str(k).startswith(HISTORY_PREFIX)]:
-            del st.session_state[key]
-        try:
-            st.cache_resource.clear()
-            del st.session_state["current_page"]
-            del st.session_state["messages"]
-        except KeyError:
-            pass
-
-    # to show chat history on ui
-    if "messages" not in st.session_state:
-        st.session_state["messages"] = [{"role": "assistant", "content": "How can I help you?"}]
-    for msg in st.session_state["messages"]:
-        st.chat_message(msg["role"]).write(msg["content"])
-
-    def execute(*args, **kwargs):
-        func(*args, **kwargs)
-    return execute
-
-
-def display_msg(msg, author):
-    """Method to display message on the UI
-
-    Args:
-        msg (str): message to display
-        author (str): author of the message -user/assistant
-    """
-    st.session_state.messages.append({"role": author, "content": msg})
-    st.chat_message(author).write(msg)
+def scrape_website(url):
+    """The readable text of a web page (through r.jina.ai), or "" when it can't be read."""
+    try:
+        response = requests.get("https://r.jina.ai/" + url, timeout=30, headers={
+            "User-Agent": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:88.0) Gecko/20100101 Firefox/88.0"})
+        response.raise_for_status()
+        return response.text
+    except Exception as error:
+        logger.warning("Could not read %s: %s", url, error)
+        return ""
 
 
 def setting(name):
@@ -215,9 +189,9 @@ def configure_llm():
     return providers.FailoverChat(providers=found)
 
 
-def print_qa(cls, question, answer):
+def print_qa(usecase, question, answer):
     log_str = "\nUsecase: {}\nQuestion: {}\nAnswer: {}\n" + "------" * 10
-    logger.info(log_str.format(cls.__name__, question, answer))
+    logger.info(log_str.format(getattr(usecase, "__name__", usecase), question, answer))
 
 
 class FastEmbedEmbeddings(Embeddings):
