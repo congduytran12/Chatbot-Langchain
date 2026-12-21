@@ -102,15 +102,17 @@ def test_web_search_turns_results_into_passages(monkeypatch):
         def text(self, query, max_results, backend="auto"):
             calls.append(backend)
             assert query == "q" and max_results == assistant.WEB_RESULTS
+            if backend == "brave":
+                raise RuntimeError("blocked")
             if backend == "auto":
                 return [{"title": "T", "href": "https://t", "body": "body"},
                         {"title": "empty", "href": "https://e", "body": ""}]
             return []
 
     monkeypatch.setattr(ddgs, "DDGS", FakeDDGS)
-    # the general engines found nothing, so any engine is asked
+    # each general engine is asked in turn (one failing, others empty), then any engine
     assert assistant.web_search("q") == [{"label": "T (https://t)", "text": "body", "kind": "web"}]
-    assert calls == [assistant.WEB_BACKENDS, "auto"]
+    assert calls == list(assistant.WEB_BACKENDS) + ["auto"]
 
 
 # ---- the page itself ------------------------------------------------------------------------------------------
