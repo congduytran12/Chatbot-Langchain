@@ -19,7 +19,7 @@ FETCH_PASSAGES = 10  # chunks the choice is made from (maximal marginal relevanc
 WEB_RESULTS = 4
 # general web engines only: the default "auto" also asks Wikipedia and others, which answer a question like "current CEO
 # of Netflix" with the physics of electric current
-WEB_BACKENDS = "duckduckgo,brave,yahoo,startpage"
+WEB_BACKENDS = ("duckduckgo", "brave", "yahoo", "startpage", "mojeek")
 PASSAGE_CHARS = 1000
 
 
@@ -51,14 +51,16 @@ def web_search(query):
     """Passages from a DuckDuckGo text search (empty when the search can't be reached)."""
     from ddgs import DDGS
 
-    try:
-        results = DDGS().text(query, max_results=WEB_RESULTS, backend=WEB_BACKENDS) or []
-    except Exception:
-        results = []
-    if not results:  # those engines found nothing or failed: any engine will do
-        results = DDGS().text(query, max_results=WEB_RESULTS) or []
+    results = []
+    for backend in WEB_BACKENDS + ("auto",):  # one engine at a time: a blocked one must not spoil the search
+        try:
+            results = [r for r in DDGS().text(query, max_results=WEB_RESULTS, backend=backend) or [] if r.get("body")]
+        except Exception:
+            results = []
+        if results:
+            break
     return [passage("%s (%s)" % (r.get("title") or r.get("href"), r.get("href")), r.get("body") or "", "web")
-            for r in results if r.get("body")]
+            for r in results]
 
 
 def trim(history):
