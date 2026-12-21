@@ -149,8 +149,8 @@ def choose_custom_groq_key():
         key="SELECTED_GROQ_API_KEY"
     )
     if not groq_api_key:
-        st.error("Please add your Groq API key to continue.")
-        st.info("Obtain your key from this link: https://console.groq.com/keys")
+        st.info("Add your Groq API key in the sidebar to start chatting. "
+                "You can get a free key at https://console.groq.com/keys")
         st.stop()
 
     # One call both checks the key and tells us which models exist today; it is
@@ -179,7 +179,7 @@ def choose_custom_groq_key():
 def configure_llm():
     installed = installed_ollama_models()
     if installed is None:
-        st.sidebar.warning("Ollama is not running, so local models are unavailable. Start it, or use the Groq API.")
+        st.sidebar.caption("Local models are off because Ollama is not running. Start Ollama to use them, or use the Groq API below.")
         local = {}
     else:
         # `ollama list` shows names with a tag (llama3.2:3b); keep the models that are pulled
