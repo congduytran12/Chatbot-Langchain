@@ -1,5 +1,5 @@
 from langchain_classic.chains import ConversationalRetrievalChain
-from langchain_community.vectorstores import DocArrayInMemorySearch
+from langchain_core.vectorstores import InMemoryVectorStore
 from langchain_core.documents.base import Document
 from langchain_core.embeddings import DeterministicFakeEmbedding
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
@@ -10,7 +10,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 def test_retrieval_chain_answers_and_returns_sources():
     docs = [Document(page_content="The office opens at 9 am. " * 60, metadata={"source": "a.pdf", "page": 0})]
     splits = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200).split_documents(docs)
-    vectordb = DocArrayInMemorySearch.from_documents(splits, DeterministicFakeEmbedding(size=16))
+    vectordb = InMemoryVectorStore.from_documents(splits, DeterministicFakeEmbedding(size=16))
     retriever = vectordb.as_retriever(search_type="mmr", search_kwargs={"k": 2, "fetch_k": 4})
     seen = []
 
