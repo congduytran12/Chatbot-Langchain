@@ -1,6 +1,7 @@
 """What the single chat page does with a question: gather passages from the sources the visitor turned on (uploaded
 PDFs, websites, a web search), then ask the model with the conversation so far. No Streamlit in here."""
 import os
+from urllib.parse import urlparse
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.vectorstores import InMemoryVectorStore
@@ -47,6 +48,15 @@ def search_knowledge(store, query):
     return result
 
 
+def web_label(title, href):
+    """A short name for a web result: its title (cut at 60 characters) and the site it is on."""
+    site = (urlparse(href or "").hostname or "").removeprefix("www.")
+    title = " ".join((title or "").split())
+    if len(title) > 60:
+        title = title[:59].rstrip() + "…"
+    return "%s (%s)" % (title, site) if title and site else title or site or "web"
+
+
 def web_search(query):
     """Passages from a DuckDuckGo text search (empty when the search can't be reached)."""
     from ddgs import DDGS
@@ -59,8 +69,7 @@ def web_search(query):
             results = []
         if results:
             break
-    return [passage("%s (%s)" % (r.get("title") or r.get("href"), r.get("href")), r.get("body") or "", "web")
-            for r in results]
+    return [passage(web_label(r.get("title"), r.get("href")), r.get("body") or "", "web") for r in results]
 
 
 def trim(history):
