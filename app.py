@@ -89,6 +89,8 @@ def main():
         with st.chat_message(msg["role"]):
             st.write(msg["content"])
             show_sources(msg.get("sources", []))
+            if msg.get("by"):
+                st.caption("Answered by " + msg["by"])
 
     question = st.chat_input(placeholder="Ask me anything!")
     if not question:
@@ -108,8 +110,11 @@ def main():
             return
         response = utils.strip_think(str(result.content))
         show_sources(passages, notes)
+        by = getattr(llm, "answered_by", "")
+        if by:
+            st.caption("Answered by " + by)
     utils.remember(history, question, response)
-    messages.append({"role": "assistant", "content": response, "sources": passages})
+    messages.append({"role": "assistant", "content": response, "sources": passages, "by": by})
     utils.print_qa("Chatbot", question, response)
 
 

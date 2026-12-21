@@ -165,6 +165,7 @@ class FailoverChat(BaseChatModel):
 
     providers: list
     temperature: float = 0
+    answered_by: str = ""  # name of the provider that gave the latest answer
 
     @property
     def _llm_type(self):
@@ -181,6 +182,8 @@ class FailoverChat(BaseChatModel):
             try:
                 with _open(provider, messages, stop, self.temperature) as response:
                     for piece in _pieces(provider, response):
+                        if not started:
+                            self.answered_by = provider["name"]
                         started = True
                         chunk = ChatGenerationChunk(message=AIMessageChunk(content=piece))
                         if run_manager:
