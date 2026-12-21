@@ -10,7 +10,7 @@ from langchain_classic.chains import ConversationalRetrievalChain
 
 from langchain_core.documents.base import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_community.vectorstores import DocArrayInMemorySearch
+from langchain_core.vectorstores import InMemoryVectorStore
 
 st.set_page_config(page_title="ChatWebsite")
 st.header('Chat with Website')
@@ -57,7 +57,7 @@ class ChatbotWeb:
             chunk_overlap=200
         )
         splits = text_splitter.split_documents(docs)
-        vectordb = DocArrayInMemorySearch.from_documents(splits, _self.embedding_model)
+        vectordb = InMemoryVectorStore.from_documents(splits, _self.embedding_model)
         return vectordb
 
     def setup_qa_chain(self, vectordb):

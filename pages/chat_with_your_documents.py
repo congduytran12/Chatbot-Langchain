@@ -4,7 +4,7 @@ import streamlit as st
 from streaming import StreamHandler
 
 from langchain_classic.chains import ConversationalRetrievalChain
-from langchain_community.vectorstores import DocArrayInMemorySearch
+from langchain_core.vectorstores import InMemoryVectorStore
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 
@@ -29,7 +29,7 @@ class CustomDocChatbot:
             chunk_overlap=200
         )
         splits = text_splitter.split_documents(docs)
-        vectordb = DocArrayInMemorySearch.from_documents(splits, self.embedding_model)
+        vectordb = InMemoryVectorStore.from_documents(splits, self.embedding_model)
 
         # Define retriever
         retriever = vectordb.as_retriever(
