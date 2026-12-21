@@ -6,10 +6,10 @@ import groq
 import ollama
 import streamlit as st
 from streamlit.logger import get_logger
-from langchain_groq import ChatGroq
-from langchain_ollama import ChatOllama
 from langchain_core.embeddings import Embeddings
 from langchain_core.messages import AIMessage, HumanMessage
+
+import providers
 
 logger = get_logger('Langchain-Chatbot')
 
@@ -20,7 +20,6 @@ OLLAMA_MODELS = {
     "Qwen 2.5 (7B)": "qwen2.5:7b",
     "DeepSeek-R1 (8B)": "deepseek-r1:8b",
 }
-GROQ_LABEL = "Groq API (bring your own key)"
 
 # Used only when Groq's model list cannot be fetched. Groq retires models often
 # (https://console.groq.com/docs/deprecations), so the live list is preferred.
@@ -141,7 +140,35 @@ def display_msg(msg, author):
     st.chat_message(author).write(msg)
 
 
-def choose_custom_groq_key():
+def setting(name):
+    """A setting (API key, model name...) from the environment or from Streamlit's secrets, or None."""
+    value = os.environ.get(name)
+    if not value:
+        try:
+            value = st.secrets.get(name)
+        except Exception:  # no secrets file or an unreadable one
+            value = None
+    return str(value) if value else None
+
+
+def local_provider():
+    """The Ollama running on this machine (through its OpenAI-compatible API), or None."""
+    installed = installed_ollama_models()
+    if not installed:
+        return None
+    model = next((name for name in OLLAMA_MODELS.values() if name in installed), None)
+    if model is None:
+        return None
+    host = os.environ.get("OLLAMA_HOST") or "http://localhost:11434"
+    if "://" not in host:
+        host = "http://" + host
+    return {"name": "ollama", "key": None, "model": model, "url": host.rstrip("/") + "/v1/chat/completions",
+            "extra": {}}
+
+
+def own_groq_provider():
+    """Only when nothing is configured: the visitor's own Groq key, typed in the sidebar (the model is picked for
+    them from what the key can use)."""
     groq_api_key = st.sidebar.text_input(
         label="Groq API Key",
         type="password",
@@ -164,38 +191,28 @@ def choose_custom_groq_key():
             st.stop()
         except Exception as e:  # network problem etc.: keep working with a known-good list
             logger.warning("Could not list Groq models: %s", e)
-            st.sidebar.warning("Could not fetch Groq's model list; showing a default list.")
             st.session_state["_groq_models"] = GROQ_FALLBACK_MODELS
             st.session_state["_groq_checked_key"] = groq_api_key
 
-    model = st.sidebar.selectbox(
-        label="Model",
-        options=st.session_state["_groq_models"],
-        key="SELECTED_GROQ_MODEL"
-    )
-    return model, groq_api_key
+    model = st.session_state["_groq_models"][0]
+    return {"name": "groq", "key": groq_api_key, "model": model,
+            "url": "https://api.groq.com/openai/v1/chat/completions", "extra": {}}
 
 
 def configure_llm():
-    installed = installed_ollama_models()
-    if installed is None:
-        st.sidebar.caption("Local models are off because Ollama is not running. Start Ollama to use them, or use the Groq API below.")
-        local = {}
-    else:
-        # `ollama list` shows names with a tag (llama3.2:3b); keep the models that are pulled
-        local = {label: name for label, name in OLLAMA_MODELS.items() if name in installed}
-        if not local:
-            st.sidebar.info("No supported model is pulled yet. Run: ollama pull llama3.2:3b")
-
-    options = list(local) + [GROQ_LABEL]
-    llm_opt = st.sidebar.radio(label="LLM", options=options, key="SELECTED_LLM")
-
-    if llm_opt == GROQ_LABEL:
-        model, groq_api_key = choose_custom_groq_key()
-        llm = ChatGroq(model=model, temperature=0, streaming=True, api_key=groq_api_key)
-    else:
-        llm = ChatOllama(model=local[llm_opt], base_url=os.environ.get("OLLAMA_HOST") or None)
-    return llm
+    """The chat model of every page: the configured hosted providers asked in turn (see providers.py), then a
+    local Ollama when there is one. There is no model to choose. Without any of them the visitor is asked for their
+    own Groq key."""
+    found = providers.configured(setting)
+    local = local_provider()
+    if local:
+        found.append(local)
+    if not found:
+        found = [own_groq_provider()]
+    # the pages rebuild their chains when these change
+    st.session_state["SELECTED_LLM"] = ",".join(p["name"] for p in found)
+    st.session_state["SELECTED_GROQ_MODEL"] = ",".join(p["model"] for p in found)
+    return providers.FailoverChat(providers=found)
 
 
 def print_qa(cls, question, answer):
