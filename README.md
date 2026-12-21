@@ -2,6 +2,8 @@
 
 [![tests](https://github.com/congduytran12/Chatbot-Langchain/actions/workflows/tests.yml/badge.svg)](https://github.com/congduytran12/Chatbot-Langchain/actions/workflows/tests.yml) [![lint](https://github.com/congduytran12/Chatbot-Langchain/actions/workflows/lint.yml/badge.svg)](https://github.com/congduytran12/Chatbot-Langchain/actions/workflows/lint.yml)
 
+**Live demo:** https://congduytran12-langchain-chatbots.streamlit.app. Paste your own free [Groq API key](https://console.groq.com/keys) in the sidebar; local Ollama models are only available when you run the app yourself.
+
 Five small chatbots built with [LangChain](https://www.langchain.com/) and [Streamlit](https://streamlit.io/). Each one runs either on a **local open-source model through Ollama** (Llama 3.2, Llama 3.1, Qwen 2.5, DeepSeek-R1) or on a **hosted model through the Groq API**, and you choose the model in the sidebar.
 
 ## Chatbots
