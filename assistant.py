@@ -17,6 +17,9 @@ MAX_HISTORY = 20  # messages of the conversation sent to the model
 KNOWLEDGE_PASSAGES = 4  # chunks taken from the uploaded files and websites
 FETCH_PASSAGES = 10  # chunks the choice is made from (maximal marginal relevance)
 WEB_RESULTS = 4
+# general web engines only: the default "auto" also asks Wikipedia and others, which answer a question like "current CEO
+# of Netflix" with the physics of electric current
+WEB_BACKENDS = "duckduckgo,brave,yahoo,startpage"
 PASSAGE_CHARS = 1000
 
 
@@ -48,7 +51,12 @@ def web_search(query):
     """Passages from a DuckDuckGo text search (empty when the search can't be reached)."""
     from ddgs import DDGS
 
-    results = DDGS().text(query, max_results=WEB_RESULTS) or []
+    try:
+        results = DDGS().text(query, max_results=WEB_RESULTS, backend=WEB_BACKENDS) or []
+    except Exception:
+        results = []
+    if not results:  # those engines found nothing or failed: any engine will do
+        results = DDGS().text(query, max_results=WEB_RESULTS) or []
     return [passage("%s (%s)" % (r.get("title") or r.get("href"), r.get("href")), r.get("body") or "", "web")
             for r in results if r.get("body")]
 
