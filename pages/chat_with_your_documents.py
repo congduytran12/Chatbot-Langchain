@@ -52,7 +52,7 @@ class CustomDocChatbot:
         # User Inputs
         uploaded_files = st.sidebar.file_uploader(label='Upload PDF files', type=['pdf'], accept_multiple_files=True)
         if not uploaded_files:
-            st.error("Please upload PDF documents to continue!")
+            st.info("Upload one or more PDF files in the sidebar to start chatting.")
             st.stop()
 
         user_query = st.chat_input(placeholder="Ask me anything!")

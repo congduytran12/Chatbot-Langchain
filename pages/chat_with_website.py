@@ -101,7 +101,7 @@ class ChatbotWeb:
         websites = list(set(st.session_state["websites"]))
 
         if not websites:
-            st.error("Please enter website url to continue!")
+            st.info("Enter a website URL in the sidebar and press Add Website to start chatting.")
             st.stop()
         else:
             st.sidebar.info("Websites - \n - {}".format('\n - '.join(websites)))
