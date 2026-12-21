@@ -214,3 +214,22 @@ def test_when_no_provider_answers_the_page_says_so_and_keeps_no_trace(page):
     assert not at.exception, at.exception
     assert any("No model could answer" in e.value for e in at.error)
     assert at.session_state["messages"] == [] and at.session_state["_history_chat"] == []
+
+
+def test_transcript_lists_questions_answers_provider_and_sources():
+    messages = [
+        {"role": "user", "content": "What is X?"},
+        {"role": "assistant", "content": "X is Y [1].", "by": "groq", "sources": [{"label": "Page (site.com)", "text": "t"}]},
+        {"role": "user", "content": "And Z?"},
+        {"role": "assistant", "content": "Z."},
+    ]
+    text = assistant.transcript(messages)
+    assert text.startswith("# Conversation")
+    assert "**You:** What is X?" in text and "**Assistant:** X is Y [1]." in text
+    assert "*Answered by groq*" in text and "- [1] Page (site.com)" in text
+    assert text.index("What is X?") < text.index("And Z?") < text.index("**Assistant:** Z.")
+    assert "Answered by" not in text.split("And Z?")[1]
+
+
+def test_transcript_of_nothing_is_just_the_heading():
+    assert assistant.transcript([]) == "# Conversation\n"
