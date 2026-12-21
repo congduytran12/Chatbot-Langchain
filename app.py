@@ -68,6 +68,9 @@ def sidebar():
             st.session_state["websites"] = []
             st.rerun()
     st.sidebar.divider()
+    if st.session_state.get("messages"):
+        st.sidebar.download_button("Download this chat", assistant.transcript(st.session_state["messages"]),
+                                   file_name="conversation.md", mime="text/markdown")
     if st.sidebar.button("New conversation"):
         st.session_state["messages"] = []
         utils.reset_history("chat")

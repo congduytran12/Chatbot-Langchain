@@ -120,3 +120,19 @@ def build_messages(history, question, passages):
         system += SOURCES_NOTE + "\n\n".join("[%d] %s\n%s" % (i, p["label"], p["text"])
                                              for i, p in enumerate(passages, 1))
     return [SystemMessage(system), *trim(history), HumanMessage(question)]
+
+
+def transcript(messages):
+    """The conversation as Markdown, for the download button: questions, answers, who answered and the sources."""
+    parts = ["# Conversation"]
+    for msg in messages:
+        if msg["role"] == "user":
+            parts.append("**You:** " + msg["content"])
+            continue
+        lines = ["**Assistant:** " + msg["content"]]
+        if msg.get("by"):
+            lines.append("*Answered by %s*" % msg["by"])
+        for idx, p in enumerate(msg.get("sources", []), 1):
+            lines.append("- [%d] %s" % (idx, p["label"]))
+        parts.append("\n\n".join(lines[:2]) + ("\n" + "\n".join(lines[2:]) if len(lines) > 2 else ""))
+    return "\n\n".join(parts) + "\n"
