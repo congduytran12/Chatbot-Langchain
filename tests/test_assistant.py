@@ -93,6 +93,13 @@ def test_gather_uses_the_knowledge_and_the_web_and_reports_a_failed_search(monke
     assert assistant.gather(llm, [], "x", None, use_web=True)[1] == ["The web search found nothing."]
 
 
+def test_web_label_is_short():
+    long = assistant.web_label("word " * 30, "https://news.site.com/a")
+    assert long.endswith("… (news.site.com)") and len(long) < 90
+    assert assistant.web_label("", "https://a.com/x") == "a.com"
+    assert assistant.web_label("Only title", "") == "Only title"
+
+
 def test_web_search_turns_results_into_passages(monkeypatch):
     import ddgs
 
@@ -105,13 +112,13 @@ def test_web_search_turns_results_into_passages(monkeypatch):
             if backend == "brave":
                 raise RuntimeError("blocked")
             if backend == "auto":
-                return [{"title": "T", "href": "https://t", "body": "body"},
+                return [{"title": "T", "href": "https://www.t.com/a?x=1", "body": "body"},
                         {"title": "empty", "href": "https://e", "body": ""}]
             return []
 
     monkeypatch.setattr(ddgs, "DDGS", FakeDDGS)
     # each general engine is asked in turn (one failing, others empty), then any engine
-    assert assistant.web_search("q") == [{"label": "T (https://t)", "text": "body", "kind": "web"}]
+    assert assistant.web_search("q") == [{"label": "T (t.com)", "text": "body", "kind": "web"}]
     assert calls == list(assistant.WEB_BACKENDS) + ["auto"]
 
 
