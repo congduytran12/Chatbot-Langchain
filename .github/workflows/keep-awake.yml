@@ -1,0 +1,42 @@
+name: keep-awake
+
+# Streamlit Community Cloud puts an app to sleep after 12 hours without a visitor. Every 5 hours this opens the
+# hosted app in a headless browser and, if it shows the sleep screen, clicks "Yes, get this app back up!".
+# A plain HTTP request would not do: only a real browser session counts as a visit.
+#
+# GitHub switches scheduled workflows off after 60 days without any commit to the repository.
+# If that happens, push a commit or re-enable the workflow in the Actions tab.
+# To point it at another app, set the repository variable APP_URL (Settings > Secrets and variables > Actions > Variables).
+
+on:
+  schedule:
+    - cron: "17 */5 * * *"  # off the full hour, when GitHub's queue is busiest
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: keep-awake
+  cancel-in-progress: false
+
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install playwright
+      - run: playwright install --with-deps chromium
+      - run: python tools/keep_awake.py "$APP_URL" --screenshots screenshots
+        env:
+          APP_URL: ${{ vars.APP_URL || 'https://congduytran12-langchain-chatbots.streamlit.app' }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: sleep-screen
+          path: screenshots
+          if-no-files-found: ignore
