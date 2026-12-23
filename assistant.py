@@ -9,8 +9,11 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from utils import strip_think
 
-SYSTEM = ("You are a friendly, helpful assistant. Use the conversation so far to answer, and reply in the language "
-          "the user writes in.")
+SYSTEM = ("You are a friendly, helpful assistant in a chat app. Use the conversation so far to answer, and reply in "
+          "the language the user writes in. In the app's sidebar the user can turn on web search, upload PDF files and "
+          "add websites; when they do, you are given passages from them. You cannot open links or files yourself and "
+          "you have no live information otherwise: when a question needs something you were not given (a document, a "
+          "page, today's news), say so and suggest adding it in the sidebar instead of guessing.")
 SOURCES_NOTE = ("\n\nThe numbered sources below may help. Use them when they are relevant and cite them like [1] or "
                 "[2]. If they do not contain the answer, say so, then answer from your own knowledge and mark that "
                 "part as not coming from the sources.\n\n")
@@ -22,6 +25,39 @@ WEB_RESULTS = 4
 # of Netflix" with the physics of electric current
 WEB_BACKENDS = ("duckduckgo", "brave", "yahoo", "startpage", "mojeek")
 PASSAGE_CHARS = 1000
+MAX_EXAMPLES = 4
+# questions to try on an empty page; the last one shows that the answer follows the language of the question
+EXAMPLES = (
+    "Explain retrieval-augmented generation (RAG) in simple terms.",
+    "What is the difference between precision and recall? Give an example.",
+    "Write a Python function that removes duplicates from a list and keeps the order.",
+    "Giải thích ngắn gọn RAG là gì và khi nào nên dùng.",
+)
+RATINGS = {0: "not helpful", 1: "helpful"}  # what the thumbs of st.feedback("thumbs") mean
+
+
+def describe_sources(use_web, files, websites):
+    """What the next answer can use, as short labels (files and websites are counts): ["Web search", "2 PDFs"]."""
+    labels = []
+    if use_web:
+        labels.append("Web search")
+    if files:
+        labels.append("%d PDF%s" % (files, "" if files == 1 else "s"))
+    if websites:
+        labels.append("%d website%s" % (websites, "" if websites == 1 else "s"))
+    return labels
+
+
+def example_prompts(use_web=False, files=0, websites=0):
+    """Up to MAX_EXAMPLES questions to start with: first the ones that use the sources turned on, then general ones."""
+    picks = []
+    if files:
+        picks.append("Summarize the uploaded PDFs in five bullet points.")
+    if websites:
+        picks.append("What are the main points of the websites I added?")
+    if use_web:
+        picks.append("What is the latest news about artificial intelligence?")
+    return (picks + list(EXAMPLES))[:MAX_EXAMPLES]
 
 
 def passage(label, text, kind):
@@ -130,8 +166,13 @@ def transcript(messages):
             parts.append("**You:** " + msg["content"])
             continue
         lines = ["**Assistant:** " + msg["content"]]
+        tags = []
         if msg.get("by"):
-            lines.append("*Answered by %s*" % msg["by"])
+            tags.append("*Answered by %s*" % msg["by"])
+        if msg.get("feedback") in RATINGS:
+            tags.append("*You rated it %s*" % RATINGS[msg["feedback"]])
+        if tags:
+            lines.append(" · ".join(tags))
         for idx, p in enumerate(msg.get("sources", []), 1):
             lines.append("- [%d] %s" % (idx, p["label"]))
         parts.append("\n\n".join(lines[:2]) + ("\n" + "\n".join(lines[2:]) if len(lines) > 2 else ""))

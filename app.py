@@ -23,28 +23,78 @@ def show_sources(passages, notes=()):
 
 
 def read_sources(files, websites):
-    """The searchable store of the uploaded files and the websites, rebuilt only when they change."""
+    """The searchable store of the uploaded files and the websites, rebuilt only when they change. The sources
+    that could not be read are reported in the sidebar and kept in st.session_state["_kb_failed"] (name: message)."""
     key = (tuple((f.name, f.size) for f in files), tuple(sorted(websites)))
     if st.session_state.get("_kb_key") != key:
-        docs, failed = [], []
+        docs, failed = [], {}
         with st.spinner("Reading your sources..."):
             for f in files:
                 try:
-                    docs.extend(utils.load_pdf_documents([f]))
+                    pages = utils.load_pdf_documents([f])
                 except Exception:
-                    failed.append(f.name)
+                    failed[f.name] = "Could not read %s" % f.name
+                    continue
+                if any(page.page_content.strip() for page in pages):
+                    docs.extend(pages)
+                else:
+                    failed[f.name] = "No text found in %s (scanned PDFs are not supported)" % f.name
             for url in websites:
                 page = utils.scrape_website(url)
                 if page.strip():
                     docs.append(Document(page_content=page, metadata={"source": url}))
                 else:
-                    failed.append(url)
+                    failed[url] = "Could not read %s" % url
             st.session_state["_kb"] = assistant.build_knowledge(docs, utils.configure_embedding_model())
         st.session_state["_kb_key"] = key
         st.session_state["_kb_failed"] = failed
-    for name in st.session_state.get("_kb_failed", []):
-        st.sidebar.error("Could not read %s" % name)
+    for message in st.session_state.get("_kb_failed", {}).values():
+        st.sidebar.error(message)
     return st.session_state.get("_kb")
+
+
+def show_active_sources(use_web, files, websites):
+    """One line under the title with what the next answer can use (the sidebar is hidden on a phone). Files and
+    websites that could not be read are not counted. Returns the number of PDFs and of websites counted."""
+    failed = st.session_state.get("_kb_failed", {})
+    n_files = sum(1 for f in files if f.name not in failed)
+    n_sites = sum(1 for url in websites if url not in failed)
+    labels = assistant.describe_sources(use_web, n_files, n_sites)
+    if labels:
+        st.caption("Sources on: " + " ".join(":blue-badge[%s]" % label for label in labels))
+    else:
+        st.caption("No sources are on, so the answers come from the model alone.")
+    return n_files, n_sites
+
+
+def pick_example(prompt):
+    """Click handler of an example question: it is asked as if the visitor had typed it."""
+    st.session_state["_picked"] = prompt
+
+
+def show_examples(prompts):
+    st.caption("Try one of these:")
+    for prompt in prompts:
+        # no key: utils.sync_st_session() writes every keyed value back at the start of a run, which a button forbids
+        st.button(prompt, on_click=pick_example, args=(prompt,))
+
+
+def rate_answer(idx):
+    """Click handler of the thumbs under answer number idx: the rating is kept with the message (it goes into the
+    downloaded chat) and written to the log, where the owner of the app can read it."""
+    messages = st.session_state.get("messages", [])
+    if idx >= len(messages):
+        return
+    rating = st.session_state.get("feedback_%d" % idx)
+    messages[idx]["feedback"] = rating
+    if rating in assistant.RATINGS:
+        question = messages[idx - 1]["content"] if idx else ""
+        utils.logger.info("Feedback: %s (answered by %s) for: %s", assistant.RATINGS[rating],
+                          messages[idx].get("by") or "?", " ".join(question.split())[:80])
+
+
+def show_rating(idx):
+    st.feedback("thumbs", key="feedback_%d" % idx, on_change=rate_answer, args=(idx,))
 
 
 def sidebar():
@@ -74,6 +124,8 @@ def sidebar():
     if st.sidebar.button("New conversation"):
         st.session_state["messages"] = []
         utils.reset_history("chat")
+        for key in [k for k in st.session_state if str(k).startswith("feedback_")]:
+            del st.session_state[key]
         st.rerun()
     return use_web, files, list(st.session_state["websites"])
 
@@ -83,21 +135,29 @@ def main():
     llm = utils.configure_llm()
     use_web, files, websites = sidebar()
     store = read_sources(files, websites)
+    n_files, n_sites = show_active_sources(use_web, files, websites)
 
     messages = st.session_state.setdefault("messages", [])
     history = utils.get_history("chat")
-    if not messages:
-        st.chat_message("assistant").write(GREETING)
-    for msg in messages:
+    picked = st.session_state.pop("_picked", None)
+    start = st.empty()  # the greeting and the examples; taken away as soon as the first question comes
+    if not messages and picked is None:
+        with start.container():
+            st.chat_message("assistant").write(GREETING)
+            show_examples(assistant.example_prompts(use_web, n_files, n_sites))
+    for idx, msg in enumerate(messages):
         with st.chat_message(msg["role"]):
             st.write(msg["content"])
             show_sources(msg.get("sources", []))
             if msg.get("by"):
                 st.caption("Answered by " + msg["by"])
+            if msg["role"] == "assistant":
+                show_rating(idx)
 
-    question = st.chat_input(placeholder="Ask me anything!")
+    question = st.chat_input(placeholder="Ask me anything!") or picked
     if not question:
         return
+    start.empty()
     messages.append({"role": "user", "content": question})
     st.chat_message("user").write(question)
     with st.chat_message("assistant"):
@@ -116,6 +176,7 @@ def main():
         by = getattr(llm, "answered_by", "")
         if by:
             st.caption("Answered by " + by)
+        show_rating(len(messages))
     utils.remember(history, question, response)
     messages.append({"role": "assistant", "content": response, "sources": passages, "by": by})
     utils.print_qa("Chatbot", question, response)
