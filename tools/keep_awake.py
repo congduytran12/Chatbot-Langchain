@@ -40,9 +40,13 @@ def look(page):
 
 
 def wake(page, url, timeout=240, poll=3):
-    """Open url and wake the app if needed. Returns "awake", "woken", or None if it is not up in time."""
-    page.goto(url, wait_until="domcontentloaded", timeout=120_000)
+    """Open url and wake the app if needed. Returns "awake", "woken", or None if it is not up in time.
+
+    timeout counts from the start, so a slow first load uses up part of it (a load that takes all of it raises
+    playwright's TimeoutError, which main() reports like any page that does not load).
+    """
     start = time.monotonic()
+    page.goto(url, wait_until="domcontentloaded", timeout=min(120_000, max(1, int(timeout * 1000))))
     last_click = None
     seen_running = 0
     while time.monotonic() - start < timeout:
