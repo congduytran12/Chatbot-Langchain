@@ -15,6 +15,7 @@ sync_api = pytest.importorskip("playwright.sync_api")
 from tools import keep_awake  # noqa: E402
 
 BOOT_SECONDS = 1.5
+SLOW_SECONDS = 4  # how long /slow takes to answer
 
 SLEEPING = """<html><body><p>This app has gone to sleep due to inactivity. Would you like to wake it back up?</p>
 <button onclick="fetch('/wake', {method: 'POST'}).then(() => location.href = '/app')">Yes, get this app back up!</button>
@@ -38,6 +39,9 @@ class Imitation(BaseHTTPRequestHandler):
             page = BOOTING
         elif self.path == "/framed":
             page = FRAME
+        elif self.path == "/slow":
+            time.sleep(SLOW_SECONDS)
+            page = RUNNING
         elif cls.woken_at is None:
             page = SLEEPING
         else:
@@ -47,7 +51,10 @@ class Imitation(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):  # the browser gave up on a slow page
+            pass
 
     def do_POST(self):
         cls = type(self)
@@ -112,6 +119,14 @@ def test_the_sleep_screen_inside_an_iframe_is_found(page, site):
 def test_an_app_that_never_finishes_booting_gives_up(page, site):
     _, url = site
     assert keep_awake.wake(page, url + "/stuck", timeout=3, poll=0.2) is None
+
+
+def test_a_slow_first_load_counts_against_the_time_limit(page, site):
+    _, url = site
+    started = time.monotonic()
+    with pytest.raises(sync_api.Error):  # playwright's TimeoutError: the page needs longer than the whole limit
+        keep_awake.wake(page, url + "/slow", timeout=1.5, poll=0.2)
+    assert time.monotonic() - started < SLOW_SECONDS  # it did not wait for the page to answer
 
 
 def test_command_line_reports_each_app_and_fails_if_one_is_down(site, capsys, tmp_path):

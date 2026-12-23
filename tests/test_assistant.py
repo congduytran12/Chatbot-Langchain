@@ -130,7 +130,8 @@ def test_the_system_prompt_says_what_the_app_can_do():
     for word in ("sidebar", "web search", "PDF", "websites", "language"):
         assert word in system
     assert assistant.SOURCES_NOTE.strip() not in system  # the note about the passages comes only with passages
-    assert assistant.build_messages([], "x", [assistant.passage("a", "b", "web")])[0].content.startswith(assistant.SYSTEM)
+    with_passages = assistant.build_messages([], "x", [assistant.passage("a", "b", "web")])[0].content
+    assert with_passages.startswith(assistant.SYSTEM) and assistant.SOURCES_NOTE.strip() in with_passages
 
 
 def test_sources_are_described_with_counts():
@@ -389,6 +390,74 @@ def test_sources_that_cannot_be_read_are_reported_and_not_counted(page, monkeypa
                                                    "Could not read https://down.example"}
     assert badge_line(at) is None and any("No sources are on" in c.value for c in at.main.caption)
     assert "PDFs" not in at.main.button[0].label  # nothing readable, so no question about the files
+    at.chat_input[0].set_value("hi").run()
+    assert not at.exception and last_reply(at) == "ok"
+
+
+def text_pages(content, name="x.pdf"):
+    return [Document(page_content=content * 40, metadata={"source": "/tmp/x/" + name, "page": 0})]
+
+
+def test_pdfs_with_the_same_name_are_judged_one_by_one(page, monkeypatch):
+    page.plan = {"/groq": answer("ok")}
+    monkeypatch.setattr(utils, "load_pdf_documents",
+                        lambda files: text_pages("The Harbor Cafe opens at 7:45 am. ") if files[0].getvalue() == b"text" else text_pages(""))
+    monkeypatch.setattr(utils, "configure_embedding_model", lambda: DeterministicFakeEmbedding(size=16))
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.sidebar.file_uploader[0].upload("same.pdf", b"text", "application/pdf").upload("same.pdf", b"scan", "application/pdf").run()
+    assert not at.exception, at.exception
+    assert [e.value for e in at.sidebar.error] == ["No text found in same.pdf (scanned PDFs are not supported)"]
+    assert badge_line(at) == ":blue-badge[1 PDF]"  # the readable one still counts
+
+
+def test_a_pdf_replaced_by_one_with_the_same_name_and_size_is_read_again(page, monkeypatch):
+    page.plan = {"/groq": answer("ok")}
+    read = []
+
+    def load(files):
+        read.append(files[0].getvalue())
+        return text_pages(files[0].getvalue().decode() + " ", "menu.pdf")
+
+    monkeypatch.setattr(utils, "load_pdf_documents", load)
+    monkeypatch.setattr(utils, "configure_embedding_model", lambda: DeterministicFakeEmbedding(size=16))
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.sidebar.file_uploader[0].upload("menu.pdf", b"soup of the day", "application/pdf").run()
+    at.sidebar.file_uploader[0].clear().upload("menu.pdf", b"fish of the day", "application/pdf").run()
+    assert not at.exception, at.exception
+    assert read == [b"soup of the day", b"fish of the day"]  # same name, same size, other content
+
+
+def test_a_website_that_was_down_can_be_read_again_with_one_click(page, monkeypatch):
+    page.plan = {"/groq": answer("ok")}
+    site = {"up": False}
+    monkeypatch.setattr(utils, "scrape_website", lambda url: "Streamlit apps run on Community Cloud. " * 30 if site["up"] else "")
+    monkeypatch.setattr(utils, "configure_embedding_model", lambda: DeterministicFakeEmbedding(size=16))
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.sidebar.text_input[0].set_value("https://flaky.example").run()
+    next(b for b in at.sidebar.button if "Add website" in b.label).click().run()
+    assert [e.value for e in at.sidebar.error] == ["Could not read https://flaky.example"] and badge_line(at) is None
+    site["up"] = True
+    next(b for b in at.sidebar.button if b.label == "Read the sources again").click().run()
+    assert not at.exception, at.exception
+    assert not at.sidebar.error and badge_line(at) == ":blue-badge[1 website]"
+    assert not [b for b in at.sidebar.button if b.label == "Read the sources again"]  # nothing left to retry
+
+
+def test_a_scanned_pdf_is_not_offered_for_a_retry(page, monkeypatch):
+    page.plan = {"/groq": answer("ok")}
+    monkeypatch.setattr(utils, "configure_embedding_model", lambda: DeterministicFakeEmbedding(size=16))
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.sidebar.file_uploader[0].upload("scan.pdf", blank_pdf(), "application/pdf").run()
+    assert at.sidebar.error and not [b for b in at.sidebar.button if b.label == "Read the sources again"]  # it would fail again
+
+
+def test_a_session_kept_open_from_the_previous_version_does_not_crash_the_page(page):
+    page.plan = {"/groq": answer("ok")}
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["_kb_key"] = ((), ())  # no sources, as the previous version recorded it
+    at.session_state["_kb_failed"] = ["old.pdf"]  # the previous version kept a list of names under this key
+    at.run()
+    assert not at.exception, at.exception
     at.chat_input[0].set_value("hi").run()
     assert not at.exception and last_reply(at) == "ok"
 
