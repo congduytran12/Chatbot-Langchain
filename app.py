@@ -1,3 +1,5 @@
+import hashlib
+
 import streamlit as st
 import validators
 from langchain_core.documents import Document
@@ -22,43 +24,60 @@ def show_sources(passages, notes=()):
             st.caption(p["text"])
 
 
+def fingerprint(f):
+    """What identifies an uploaded PDF: its name and its content. Two files with the same name stay apart, and a file
+    replaced by another one with the same name and size is noticed."""
+    return "pdf", f.name, hashlib.sha1(f.getvalue()).hexdigest()
+
+
+def forget_sources():
+    """Click handler of "Read the sources again": the next run reads every source anew (a website that was down may be up)."""
+    st.session_state.pop("_kb_key", None)
+
+
 def read_sources(files, websites):
     """The searchable store of the uploaded files and the websites, rebuilt only when they change. The sources
-    that could not be read are reported in the sidebar and kept in st.session_state["_kb_failed"] (name: message)."""
-    key = (tuple((f.name, f.size) for f in files), tuple(sorted(websites)))
+    that could not be read are reported in the sidebar and kept in st.session_state["_kb_failures"] (source: message,
+    a source being fingerprint(file) or ("web", url)). The key is new on purpose: the previous version kept a list of
+    names under "_kb_failed", which a session that stays open across an update must not be asked to read as a dict."""
+    prints = [fingerprint(f) for f in files]
+    key = (tuple(prints), tuple(sorted(websites)))
     if st.session_state.get("_kb_key") != key:
         docs, failed = [], {}
         with st.spinner("Reading your sources..."):
-            for f in files:
+            for f, ident in zip(files, prints):
                 try:
                     pages = utils.load_pdf_documents([f])
                 except Exception:
-                    failed[f.name] = "Could not read %s" % f.name
+                    failed[ident] = "Could not read %s" % f.name
                     continue
                 if any(page.page_content.strip() for page in pages):
                     docs.extend(pages)
                 else:
-                    failed[f.name] = "No text found in %s (scanned PDFs are not supported)" % f.name
+                    failed[ident] = "No text found in %s (scanned PDFs are not supported)" % f.name
             for url in websites:
                 page = utils.scrape_website(url)
                 if page.strip():
                     docs.append(Document(page_content=page, metadata={"source": url}))
                 else:
-                    failed[url] = "Could not read %s" % url
+                    failed[("web", url)] = "Could not read %s" % url
             st.session_state["_kb"] = assistant.build_knowledge(docs, utils.configure_embedding_model())
         st.session_state["_kb_key"] = key
-        st.session_state["_kb_failed"] = failed
-    for message in st.session_state.get("_kb_failed", {}).values():
+        st.session_state["_kb_failures"] = failed
+    failures = st.session_state.get("_kb_failures", {})
+    for message in failures.values():
         st.sidebar.error(message)
+    if any(source[0] == "web" for source in failures):  # a website may only have been down for a moment
+        st.sidebar.button("Read the sources again", on_click=forget_sources)
     return st.session_state.get("_kb")
 
 
 def show_active_sources(use_web, files, websites):
     """One line under the title with what the next answer can use (the sidebar is hidden on a phone). Files and
     websites that could not be read are not counted. Returns the number of PDFs and of websites counted."""
-    failed = st.session_state.get("_kb_failed", {})
-    n_files = sum(1 for f in files if f.name not in failed)
-    n_sites = sum(1 for url in websites if url not in failed)
+    failed = st.session_state.get("_kb_failures", {})
+    n_files = sum(1 for f in files if fingerprint(f) not in failed)
+    n_sites = sum(1 for url in websites if ("web", url) not in failed)
     labels = assistant.describe_sources(use_web, n_files, n_sites)
     if labels:
         st.caption("Sources on: " + " ".join(":blue-badge[%s]" % label for label in labels))
