@@ -1,5 +1,7 @@
 """The single chat page: what is gathered from the sources, the prompt the model gets, and the page itself with a
 fake provider server (no keys, no network)."""
+import io
+import logging
 import pathlib
 
 import pytest
@@ -7,6 +9,7 @@ from langchain_core.documents import Document
 from langchain_core.embeddings import DeterministicFakeEmbedding
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, HumanMessage
+from pypdf import PdfWriter
 from streamlit.testing.v1 import AppTest
 
 import assistant
@@ -122,6 +125,47 @@ def test_web_search_turns_results_into_passages(monkeypatch):
     assert calls == list(assistant.WEB_BACKENDS) + ["auto"]
 
 
+def test_the_system_prompt_says_what_the_app_can_do():
+    system = assistant.build_messages([], "x", [])[0].content
+    for word in ("sidebar", "web search", "PDF", "websites", "language"):
+        assert word in system
+    assert assistant.SOURCES_NOTE.strip() not in system  # the note about the passages comes only with passages
+    with_passages = assistant.build_messages([], "x", [assistant.passage("a", "b", "web")])[0].content
+    assert with_passages.startswith(assistant.SYSTEM) and assistant.SOURCES_NOTE.strip() in with_passages
+
+
+def test_sources_are_described_with_counts():
+    assert assistant.describe_sources(False, 0, 0) == []
+    assert assistant.describe_sources(True, 1, 2) == ["Web search", "1 PDF", "2 websites"]
+    assert assistant.describe_sources(False, 3, 1) == ["3 PDFs", "1 website"]
+
+
+def test_example_questions_start_with_the_sources_that_are_on_and_are_never_more_than_four():
+    assert assistant.example_prompts() == list(assistant.EXAMPLES)[:4]
+    assert "PDFs" in assistant.example_prompts(files=2)[0] and assistant.example_prompts(files=2)[1:] == list(assistant.EXAMPLES)[:3]
+    assert "websites" in assistant.example_prompts(websites=1)[0]
+    assert "news" in assistant.example_prompts(use_web=True)[0]
+    everything = assistant.example_prompts(True, 1, 1)
+    assert len(everything) == 4 and len(set(everything)) == 4
+    assert [("PDFs" in q, "websites" in q, "news" in q) for q in everything[:3]] == [(True, False, False), (False, True, False), (False, False, True)]
+    assert all(q.strip() for q in assistant.EXAMPLES) and len(set(assistant.EXAMPLES)) == len(assistant.EXAMPLES)
+
+
+def test_ratings_go_into_the_transcript():
+    messages = [
+        {"role": "user", "content": "A?"},
+        {"role": "assistant", "content": "a", "by": "groq", "feedback": 1},
+        {"role": "user", "content": "B?"},
+        {"role": "assistant", "content": "b", "feedback": 0},
+        {"role": "user", "content": "C?"},
+        {"role": "assistant", "content": "c", "feedback": None},
+    ]
+    parts = assistant.transcript(messages).split("**You:**")
+    assert "*Answered by groq* · *You rated it helpful*" in parts[1]
+    assert "*You rated it not helpful*" in parts[2] and "Answered by" not in parts[2]
+    assert "rated" not in parts[3]
+
+
 # ---- the page itself ------------------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -233,3 +277,220 @@ def test_transcript_lists_questions_answers_provider_and_sources():
 
 def test_transcript_of_nothing_is_just_the_heading():
     assert assistant.transcript([]) == "# Conversation\n"
+
+
+# ---- example questions, the line of sources and the ratings ---------------------------------------------------------
+
+def blank_pdf():
+    """A PDF with a page and no text, like a scan."""
+    buffer = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def badge_line(at):
+    """The badges of the line under the title (without its "Sources on:"), or None when no source is on."""
+    line = next((c.value for c in at.main.caption if c.value.startswith("Sources on: ")), None)
+    return line and line.removeprefix("Sources on: ")
+
+
+@pytest.fixture
+def log_lines():
+    """What the app writes to its log (Streamlit's loggers do not propagate, so the log capture fixture misses them)."""
+    lines = []
+
+    class Collect(logging.Handler):
+        def emit(self, record):
+            lines.append(record.getMessage())
+
+    handler, level = Collect(logging.INFO), utils.logger.level
+    utils.logger.addHandler(handler)
+    utils.logger.setLevel(logging.INFO)
+    yield lines
+    utils.logger.removeHandler(handler)
+    utils.logger.setLevel(level)
+
+
+def test_an_empty_page_offers_examples_and_a_click_asks_that_question(page):
+    page.plan = {"/groq": answer("RAG is search plus generation.")}
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert [b.label for b in at.main.button] == list(assistant.EXAMPLES)
+    assert at.chat_message[0].markdown[0].value == "How can I help you?"
+    example = at.main.button[1].label
+    at.main.button[1].click().run()
+    assert not at.exception, at.exception
+    assert [m["content"] for m in at.session_state["messages"]] == [example, "RAG is search plus generation."]
+    assert page.seen[-1][2]["messages"][-1]["content"] == example  # the model got it as an ordinary question
+    assert at.chat_message[0].markdown[0].value == example and last_reply(at) == "RAG is search plus generation."
+    assert not at.main.button  # the examples are only for an empty page
+    at.run()
+    assert not at.main.button and len(at.session_state["messages"]) == 2  # a rerun does not ask it again
+
+
+def test_typing_a_question_hides_the_examples_and_new_conversation_brings_them_back(page):
+    page.plan = {"/groq": answer("ok")}
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.chat_input[0].set_value("hi").run()
+    assert not at.main.button
+    next(b for b in at.sidebar.button if b.label == "New conversation").click().run()
+    assert [b.label for b in at.main.button] == list(assistant.EXAMPLES)
+
+
+def test_the_examples_follow_the_sources_that_are_on(page):
+    page.plan = {"/groq": answer("ok")}
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.sidebar.toggle[0].set_value(True).run()
+    labels = [b.label for b in at.main.button]
+    assert "news" in labels[0] and labels[1:] == list(assistant.EXAMPLES)[:3]
+
+
+def test_the_page_says_which_sources_are_on(page, monkeypatch):
+    page.plan = {"/groq": answer("ok")}
+    monkeypatch.setattr(utils, "scrape_website", lambda url: "Streamlit apps run on Community Cloud. " * 30)
+    monkeypatch.setattr(utils, "configure_embedding_model", lambda: DeterministicFakeEmbedding(size=16))
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert badge_line(at) is None and any("No sources are on" in c.value for c in at.main.caption)
+    at.sidebar.toggle[0].set_value(True).run()
+    assert badge_line(at) == ":blue-badge[Web search]"
+    at.sidebar.text_input[0].set_value("https://example.com/docs").run()
+    next(b for b in at.sidebar.button if "Add website" in b.label).click().run()
+    assert badge_line(at) == ":blue-badge[Web search] :blue-badge[1 website]"
+    at.sidebar.toggle[0].set_value(False).run()
+    assert badge_line(at) == ":blue-badge[1 website]" and not any("No sources" in c.value for c in at.main.caption)
+
+
+def test_a_readable_pdf_is_counted_and_the_example_asks_about_it(page, monkeypatch):
+    page.plan = {"/groq": answer("It opens at 7:45 [1].")}
+    pages = [Document(page_content="The Harbor Cafe opens at 7:45 am. " * 40, metadata={"source": "/tmp/x/cafe.pdf", "page": 0})]
+    monkeypatch.setattr(utils, "load_pdf_documents", lambda files: pages)
+    monkeypatch.setattr(utils, "configure_embedding_model", lambda: DeterministicFakeEmbedding(size=16))
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.sidebar.file_uploader[0].upload("cafe.pdf", b"%PDF", "application/pdf").run()
+    assert not at.exception, at.exception
+    assert badge_line(at) == ":blue-badge[1 PDF]" and not at.sidebar.error
+    assert at.main.button[0].label == "Summarize the uploaded PDFs in five bullet points."
+    at.main.button[0].click().run()
+    assert "[1] cafe.pdf, page 1" in page.seen[-1][2]["messages"][0]["content"]
+    assert at.session_state["messages"][-1]["sources"][0]["label"] == "cafe.pdf, page 1"
+
+
+def test_sources_that_cannot_be_read_are_reported_and_not_counted(page, monkeypatch):
+    page.plan = {"/groq": answer("ok")}
+    monkeypatch.setattr(utils, "scrape_website", lambda url: "")
+    monkeypatch.setattr(utils, "configure_embedding_model", lambda: DeterministicFakeEmbedding(size=16))
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.sidebar.file_uploader[0].upload("scan.pdf", blank_pdf(), "application/pdf").run()
+    assert not at.exception, at.exception
+    assert [e.value for e in at.sidebar.error] == ["No text found in scan.pdf (scanned PDFs are not supported)"]
+    at.sidebar.text_input[0].set_value("https://down.example").run()
+    next(b for b in at.sidebar.button if "Add website" in b.label).click().run()
+    assert {e.value for e in at.sidebar.error} == {"No text found in scan.pdf (scanned PDFs are not supported)",
+                                                   "Could not read https://down.example"}
+    assert badge_line(at) is None and any("No sources are on" in c.value for c in at.main.caption)
+    assert "PDFs" not in at.main.button[0].label  # nothing readable, so no question about the files
+    at.chat_input[0].set_value("hi").run()
+    assert not at.exception and last_reply(at) == "ok"
+
+
+def text_pages(content, name="x.pdf"):
+    return [Document(page_content=content * 40, metadata={"source": "/tmp/x/" + name, "page": 0})]
+
+
+def test_pdfs_with_the_same_name_are_judged_one_by_one(page, monkeypatch):
+    page.plan = {"/groq": answer("ok")}
+    monkeypatch.setattr(utils, "load_pdf_documents",
+                        lambda files: text_pages("The Harbor Cafe opens at 7:45 am. ") if files[0].getvalue() == b"text" else text_pages(""))
+    monkeypatch.setattr(utils, "configure_embedding_model", lambda: DeterministicFakeEmbedding(size=16))
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.sidebar.file_uploader[0].upload("same.pdf", b"text", "application/pdf").upload("same.pdf", b"scan", "application/pdf").run()
+    assert not at.exception, at.exception
+    assert [e.value for e in at.sidebar.error] == ["No text found in same.pdf (scanned PDFs are not supported)"]
+    assert badge_line(at) == ":blue-badge[1 PDF]"  # the readable one still counts
+
+
+def test_a_pdf_replaced_by_one_with_the_same_name_and_size_is_read_again(page, monkeypatch):
+    page.plan = {"/groq": answer("ok")}
+    read = []
+
+    def load(files):
+        read.append(files[0].getvalue())
+        return text_pages(files[0].getvalue().decode() + " ", "menu.pdf")
+
+    monkeypatch.setattr(utils, "load_pdf_documents", load)
+    monkeypatch.setattr(utils, "configure_embedding_model", lambda: DeterministicFakeEmbedding(size=16))
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.sidebar.file_uploader[0].upload("menu.pdf", b"soup of the day", "application/pdf").run()
+    at.sidebar.file_uploader[0].clear().upload("menu.pdf", b"fish of the day", "application/pdf").run()
+    assert not at.exception, at.exception
+    assert read == [b"soup of the day", b"fish of the day"]  # same name, same size, other content
+
+
+def test_a_website_that_was_down_can_be_read_again_with_one_click(page, monkeypatch):
+    page.plan = {"/groq": answer("ok")}
+    site = {"up": False}
+    monkeypatch.setattr(utils, "scrape_website", lambda url: "Streamlit apps run on Community Cloud. " * 30 if site["up"] else "")
+    monkeypatch.setattr(utils, "configure_embedding_model", lambda: DeterministicFakeEmbedding(size=16))
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.sidebar.text_input[0].set_value("https://flaky.example").run()
+    next(b for b in at.sidebar.button if "Add website" in b.label).click().run()
+    assert [e.value for e in at.sidebar.error] == ["Could not read https://flaky.example"] and badge_line(at) is None
+    site["up"] = True
+    next(b for b in at.sidebar.button if b.label == "Read the sources again").click().run()
+    assert not at.exception, at.exception
+    assert not at.sidebar.error and badge_line(at) == ":blue-badge[1 website]"
+    assert not [b for b in at.sidebar.button if b.label == "Read the sources again"]  # nothing left to retry
+
+
+def test_a_scanned_pdf_is_not_offered_for_a_retry(page, monkeypatch):
+    page.plan = {"/groq": answer("ok")}
+    monkeypatch.setattr(utils, "configure_embedding_model", lambda: DeterministicFakeEmbedding(size=16))
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.sidebar.file_uploader[0].upload("scan.pdf", blank_pdf(), "application/pdf").run()
+    assert at.sidebar.error and not [b for b in at.sidebar.button if b.label == "Read the sources again"]  # it would fail again
+
+
+def test_a_session_kept_open_from_the_previous_version_does_not_crash_the_page(page):
+    page.plan = {"/groq": answer("ok")}
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["_kb_key"] = ((), ())  # no sources, as the previous version recorded it
+    at.session_state["_kb_failed"] = ["old.pdf"]  # the previous version kept a list of names under this key
+    at.run()
+    assert not at.exception, at.exception
+    at.chat_input[0].set_value("hi").run()
+    assert not at.exception and last_reply(at) == "ok"
+
+
+def test_an_answer_can_be_rated_and_the_rating_is_kept_logged_and_downloadable(page, log_lines):
+    page.plan = {"/groq": answer("Paris.")}
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert not at.feedback  # nothing to rate yet
+    at.chat_input[0].set_value("Capital   of France?").run()
+    assert len(at.feedback) == 1 and at.feedback[0].value is None  # there in the run that wrote the answer
+    at.feedback[0].set_value(1).run()
+    assert not at.exception, at.exception
+    assert at.session_state["messages"][1]["feedback"] == 1 and at.feedback[0].value == 1
+    assert any(line.startswith("Feedback: helpful (answered by groq") and line.endswith("for: Capital of France?")
+               for line in log_lines), log_lines
+    assert "*You rated it helpful*" in assistant.transcript(at.session_state["messages"])
+    at.chat_input[0].set_value("And Germany?").run()
+    assert [f.value for f in at.feedback] == [1, None]  # the first rating stays, the new answer is not rated
+    at.feedback[1].set_value(0).run()
+    at.feedback[0].set_value(None).run()  # taking a thumb back removes the rating
+    assert [m.get("feedback") for m in at.session_state["messages"] if m["role"] == "assistant"] == [None, 0]
+    assert [line for line in log_lines if line.startswith("Feedback:")][-1].startswith("Feedback: not helpful")
+
+
+def test_ratings_do_not_survive_a_new_conversation_or_a_failed_answer(page):
+    page.plan = {"/groq": answer("ok")}
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.chat_input[0].set_value("hi").run()
+    at.feedback[0].set_value(1).run()
+    next(b for b in at.sidebar.button if b.label == "New conversation").click().run()
+    assert not at.feedback and not [k for k in at.session_state if str(k).startswith("feedback_")]
+    at.chat_input[0].set_value("hello again").run()
+    assert [f.value for f in at.feedback] == [None]  # a new answer starts without the old thumb
+    page.plan = {"/groq": lambda body: (500, {}, [])}
+    at.chat_input[0].set_value("broken").run()
+    assert len(at.feedback) == 1 and any("No model could answer" in e.value for e in at.error)

@@ -15,6 +15,8 @@ One conversation, with the sources you turn on in the sidebar:
 - **Upload PDF files**: ask questions about your documents.
 - **Add a website**: the page's text is read and searched (through r.jina.ai).
 
+The page starts with four example questions to click (they change with the sources that are on), and a line under the title says which sources the next answer will use (the sidebar is hidden on a phone). A PDF with no text, such as a scan, or a website that cannot be read is reported in the sidebar and not counted (for a website, a "Read the sources again" button tries it once more). Under every answer there are 👍/👎 buttons: the rating is written to the app's log (with the first 80 characters of the question and who answered, so the owner can read it in the logs of the hosting) and added to the downloaded chat. Ratings are not kept anywhere else (there is no database).
+
 Passages from the sources are numbered in the prompt, the model cites them as [1], [2], and the answer shows each one under it (file and page, or the address) so you can check it. A follow-up such as "and its price?" is first rewritten into a standalone query, so the search finds the right passages. The sources are searched before every answer (no agent deciding whether to use them), which keeps the answers predictable on any of the providers.
 
 ## Models
@@ -78,6 +80,15 @@ docker compose up --build
 
 This starts the app, an Ollama server and a one-off job that downloads `llama3.2:3b` and `qwen2.5:7b` into a volume (a few GB, only the first time). Choose other models with `OLLAMA_MODELS="llama3.2:3b deepseek-r1:8b" docker compose up`. To use only Groq, `docker build -t chatbot-langchain . && docker run -p 8501:8501 chatbot-langchain` is enough.
 
+## Keeping the hosted app awake
+
+Streamlit Community Cloud puts an app to sleep after 12 hours without a visitor, and the next visitor has to click "Yes, get this app back up!". The `keep-awake` workflow (`.github/workflows/keep-awake.yml`) opens the app in a headless browser every 5 hours with `tools/keep_awake.py` and clicks that button if the sleep screen is showing. A plain HTTP request is not enough: only a browser session counts as a visit.
+
+- It visits `https://congduytran12-langchain-chatbots.streamlit.app`; set the repository variable `APP_URL` to use another address.
+- If the app is not up after 4 minutes the run fails (GitHub can email you about failed runs, depending on your notification settings), and a screenshot of what the browser saw is attached to the run.
+- GitHub switches scheduled workflows off after 60 days without a commit to the repository; push a commit or re-enable the workflow in the Actions tab.
+- To run it yourself: `pip install playwright && playwright install chromium && python tools/keep_awake.py <app url>`.
+
 ## Tests
 
 ```shell
@@ -85,7 +96,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-The tests do not need Ollama or a key: they check that the page loads (with providers, with only Ollama, and with neither), the provider failover against a local fake server (429, errors, empty and broken answers, streaming), the single page end to end with that server (conversation memory, web search, websites, a failing provider), the passages and prompt, the reasoning filter and the PDF loading. `tests/test_live.py` talks to a real model and is skipped unless one is available:
+The tests do not need Ollama or a key: they check that the page loads (with providers, with only Ollama, and with neither), the provider failover against a local fake server (429, errors, empty and broken answers, streaming), the single page end to end with that server (conversation memory, web search, websites, a failing provider, the example questions, the line of sources, PDFs without text, the 👍/👎 ratings), the passages and prompt, the reasoning filter and the PDF loading. The tests of `tools/keep_awake.py` run against a local imitation of the sleep page and need Playwright and a browser (`pip install playwright && playwright install chromium`, or set `CHROME_PATH`); they are skipped without them. `tests/test_live.py` talks to a real model and is skipped unless one is available:
 
 ```shell
 GROQ_API_KEY=gsk_... python -m pytest tests/test_live.py -v   # Groq (GROQ_TEST_MODEL picks the model); the other providers' keys run the failover test too
@@ -102,6 +113,7 @@ assistant.py              gathers passages from the sources and builds the promp
 providers.py              the failover chat model (Groq, OpenRouter, Gemini, Cloudflare)
 utils.py                  which providers to use, chat history, embeddings
 streaming.py              streams tokens to the page
+tools/keep_awake.py       wakes the hosted app when it has gone to sleep (used by the keep-awake workflow)
 tests/                    pytest
 Dockerfile, docker-compose.yml
 ```
