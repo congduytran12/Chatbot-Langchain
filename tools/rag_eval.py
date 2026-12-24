@@ -24,12 +24,14 @@ import re
 import sys
 import time
 import unicodedata
+import uuid
 from collections import Counter, defaultdict
 
 import numpy as np
 import requests
 from langchain_core.embeddings import Embeddings
 from langchain_core.messages import HumanMessage, SystemMessage
+from pypdf.errors import FileNotDecryptedError
 
 import assistant
 import providers
@@ -204,8 +206,23 @@ def find_pdfs(paths):
     return found
 
 
+def read_pdf(path):
+    """The pages of one PDF, read as the app reads an upload. A file that cannot be read (damaged, or protected by a
+    password) is named in the error, which the commands report: it does not end in a traceback."""
+    try:
+        return utils.load_pdf_documents([Upload(path)])
+    except Exception as error:  # pypdf has several errors for a damaged file, and the loader may add its own
+        name = os.path.basename(path)
+        if isinstance(error, FileNotDecryptedError):
+            raise ValueError("%s is protected by a password; save a copy without it" % name) from error
+        raise ValueError("%s could not be read as a PDF (%s: %s)" % (name, type(error).__name__, error)) from error
+
+
 def load_corpus(paths):
-    corpus = Corpus(utils.load_pdf_documents([Upload(path) for path in find_pdfs(paths)]))
+    docs = []
+    for path in find_pdfs(paths):
+        docs.extend(read_pdf(path))
+    corpus = Corpus(docs)
     if not corpus.chunks:
         raise ValueError("The PDFs have no text (scanned PDFs are not supported)")
     return corpus
@@ -254,17 +271,22 @@ def check_gold(gold, corpus):
 
 class CachedEmbeddings(Embeddings):
     """An embedding model that embeds a text once however often it is asked for (passages and queries apart, since
-    some models treat them differently)."""
+    some models treat them differently). `passage_seconds` is the time the model itself spent on passages: the cache
+    hides the calls, and building a store or an index around them takes time that is not the model's."""
 
     def __init__(self, inner):
         self.inner = inner
         self.passages = {}
         self.queries = {}
+        self.passage_seconds = 0.0
 
     def embed_documents(self, texts):
         missing = [text for text in dict.fromkeys(texts) if text not in self.passages]
         if missing:
-            self.passages.update(zip(missing, self.inner.embed_documents(missing)))
+            started = time.perf_counter()
+            vectors = self.inner.embed_documents(missing)
+            self.passage_seconds += time.perf_counter() - started
+            self.passages.update(zip(missing, vectors))
         return [self.passages[text] for text in texts]
 
     def embed_query(self, text):
@@ -389,6 +411,10 @@ def run_evaluation(gold, corpus, embedders, reranker=None, rerank_depth=RERANK_D
                    progress=None):
     """Score every way of searching with every embedding model (embedders: {name: Embeddings}).
 
+    The models are used one after the other: an embedder that has load() is loaded before its chunks are embedded (the
+    time of loading, or downloading, is not the time of embedding), and one that has release() is released when it has
+    been scored, so that comparing several large models needs the memory of one.
+
     Returns (report, ranked): the report is plain data (JSON-ready); ranked[model][strategy] is, for each question, the
     chunks found (best first), for the judge."""
     strategies = [s for s in STRATEGIES if reranker is not None or s != "hybrid+rerank"]
@@ -401,11 +427,15 @@ def run_evaluation(gold, corpus, embedders, reranker=None, rerank_depth=RERANK_D
               "timing": {}}
     ranked = {}
     for name, embeddings in embedders.items():
+        load = getattr(embeddings, "load", None)
+        if load:
+            if progress:
+                progress("Loading %s" % name)
+            load()
         if progress:
             progress("Embedding %d chunks with %s" % (len(corpus.chunks), name))
-        started = time.perf_counter()
         retriever = Retriever(corpus, embeddings, reranker, rerank_depth)
-        timing = {"chunks_seconds": time.perf_counter() - started}
+        timing = {"chunks_seconds": retriever.embeddings.passage_seconds}  # the model's time, not that of the stores
         started = time.perf_counter()
         for question in gold:  # so that the searches below are timed without it
             retriever.embeddings.embed_query(question["question"])
@@ -430,6 +460,10 @@ def run_evaluation(gold, corpus, embedders, reranker=None, rerank_depth=RERANK_D
             model[strategy]["vs_baseline"] = compare(arrays[strategy], arrays[BASELINE], indices)
         report["models"][name] = model
         report["timing"][name] = timing
+        del retriever  # only data is kept from a model (the report and the chunks found), never the model itself
+        release = getattr(embeddings, "release", None)
+        if release:
+            release()
     return report, ranked
 
 
@@ -612,6 +646,33 @@ def say(text):
     print(text, file=sys.stderr, flush=True)
 
 
+def prepare_output(path):
+    """Make the folder of a report file (evaluation/results/ is not in a fresh checkout, because it is in .gitignore),
+    and refuse a path that cannot be a file now, before a run that can take an hour, and not when it has finished."""
+    if os.path.isdir(path):
+        raise ValueError("%s is a folder; give a file name" % path)
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    except OSError as error:
+        raise ValueError("Cannot write %s: %s" % (path, error.strerror or error)) from error
+
+
+def write_report(path, text):
+    """Write a report file whole or not at all: into a temporary file next to it, then moved over it in one step. A run
+    that is stopped while it writes, or two runs that write the same path, cannot leave half a report or a mix of two
+    (and the report that was there stays until the new one is complete)."""
+    prepare_output(path)
+    path = os.path.abspath(path)
+    temporary = "%s.%s.tmp" % (path, uuid.uuid4().hex)
+    try:
+        with open(temporary, "x", encoding="utf-8") as handle:
+            handle.write(text + "\n")
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+
+
 def command_extract(args):
     corpus = load_corpus([args.pdf])
     shown = 0
@@ -655,6 +716,9 @@ def command_run(args):
         return 1
     if len(gold) < MIN_QUESTIONS:
         say("warning: only %d questions; the intervals will be wide" % len(gold))
+    for path in (args.markdown, args.json):
+        if path:
+            prepare_output(path)
     names = args.embedding_model or [utils.DEFAULT_EMBEDDING_MODEL]
     embedders = {name: make_embeddings(name) for name in names}
     reranker = make_reranker(args.reranker) if args.reranker else None
@@ -674,8 +738,7 @@ def command_run(args):
     print(markdown)
     for path, text in ((args.markdown, markdown), (args.json, json.dumps(report, indent=2, ensure_ascii=False))):
         if path:
-            with open(path, "w", encoding="utf-8") as handle:
-                handle.write(text + "\n")
+            write_report(path, text)
     return 0
 
 
