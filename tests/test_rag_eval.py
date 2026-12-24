@@ -68,6 +68,19 @@ class BagEmbeddings(Embeddings):
         return self.vector(text)
 
 
+class FakeClock:
+    """Time that moves only when a test moves it: stands in for the time module of rag_eval."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def perf_counter(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
 def filler(start, count):
     return " ".join("Note %d: the staff room is cleaned every evening and the rota is on the notice board." % n
                     for n in range(start, start + count))
@@ -240,6 +253,43 @@ def test_a_pdf_without_text_is_refused(tmp_path):
         rag_eval.load_corpus([str(tmp_path)])
 
 
+@pytest.fixture
+def unreadable(tmp_path):
+    """A readable PDF next to three that pypdf cannot read: one cut short, an empty file, one with a password."""
+    folder = tmp_path / "unreadable"
+    folder.mkdir()
+    (folder / "a-cafe.pdf").write_bytes(make_pdf(CAFE))
+    (folder / "cut.pdf").write_bytes(make_pdf(FERRY)[:300])
+    (folder / "empty.pdf").write_bytes(b"")
+    protected = PdfWriter()
+    protected.add_blank_page(width=100, height=100)
+    protected.encrypt("secret")
+    with open(folder / "protected.pdf", "wb") as handle:
+        protected.write(handle)
+    return folder
+
+
+@pytest.mark.parametrize("name, said", [("cut.pdf", "cut.pdf could not be read as a PDF ("),
+                                        ("empty.pdf", "empty.pdf could not be read as a PDF (EmptyFileError"),
+                                        ("protected.pdf", "protected.pdf is protected by a password")])
+def test_a_pdf_that_cannot_be_read_is_named_in_the_error(unreadable, name, said):
+    with pytest.raises(ValueError) as error:
+        rag_eval.load_corpus([str(unreadable / name)])
+    assert said in str(error.value)
+    assert isinstance(error.value.__cause__, Exception)  # the reader's own error is kept for whoever wants it
+
+
+def test_the_commands_report_an_unreadable_pdf_and_do_not_end_in_a_traceback(unreadable, gold_file, bag, capsys):
+    for name in ("cut.pdf", "empty.pdf", "protected.pdf"):
+        for command in (["extract", str(unreadable / name)],
+                        ["check", gold_file, "--docs", str(unreadable / "a-cafe.pdf"), str(unreadable / name)],
+                        ["run", gold_file, "--docs", str(unreadable / name)]):
+            assert rag_eval.main(command) == 2, command
+            error = capsys.readouterr().err
+            assert name in error and "Traceback" not in error, (command, error)
+            assert "a-cafe.pdf" not in error  # the readable file is not blamed
+
+
 def test_check_accepts_evidence_that_is_inside_a_chunk(corpus, gold_of):
     assert rag_eval.check_gold(gold_of(GOLD), corpus) == ([], [])
 
@@ -370,6 +420,29 @@ def test_the_reranker_sorts_the_fused_results(corpus):
         [c.page_content for c in fused], key=lambda t: "marstrand" not in t)[:2]
 
 
+def test_the_reranker_made_from_a_fastembed_cross_encoder_gives_a_plain_score_for_each_text(corpus, monkeypatch):
+    import sys, types
+
+    class Encoder:
+        def __init__(self, model_name):
+            self.model_name = model_name
+
+        @staticmethod
+        def list_supported_models():
+            return [{"model": "fake/reranker"}]
+
+        def rerank(self, query, documents):  # as fastembed's: one float for each document, in the order given
+            return (np.float32(len(text)) for text in documents)
+
+    monkeypatch.setitem(sys.modules, "fastembed.rerank.cross_encoder", types.SimpleNamespace(TextCrossEncoder=Encoder))
+    rerank = rag_eval.make_reranker("fake/reranker")
+    assert rerank("question", ["a", "abc", "ab"]) == [1.0, 3.0, 2.0]
+    retriever = rag_eval.Retriever(corpus, BagEmbeddings(), rerank, rerank_depth=3)
+    assert len(retriever.rank("hybrid+rerank", "cafe tea rolls ferry pier", depth=2)) == 2
+    with pytest.raises(ValueError, match="does not list the reranker"):
+        rag_eval.make_reranker("no/such-model")
+
+
 def test_unusable_searches_are_refused(corpus):
     retriever = rag_eval.Retriever(corpus, BagEmbeddings())
     with pytest.raises(ValueError, match="needs a reranker"):
@@ -426,6 +499,64 @@ def test_run_evaluation_scores_every_search_with_every_model(corpus, gold_of):
     assert report["timing"]["bag-256"]["chunks_seconds"] > 0 and report["timing"]["bag-256"]["query_ms"] >= 0
     assert all(report["models"]["bag-256"][name]["search_ms"] >= 0 for name in report["strategies"])
     json.dumps(report)  # plain data
+
+
+def test_the_time_of_embedding_is_the_models_own_and_not_that_of_loading_it_or_of_building_the_stores(
+        corpus, gold_of, monkeypatch):
+    clock = FakeClock()
+    monkeypatch.setattr(rag_eval, "time", clock)
+
+    class Slow(BagEmbeddings):
+        def load(self):
+            clock.now += 50.0  # downloading and loading the model
+
+        def embed_documents(self, texts):
+            clock.now += 3.0
+            return super().embed_documents(texts)
+
+    build = assistant.build_knowledge
+
+    def slow_stores(docs, embeddings):
+        store = build(docs, embeddings)
+        clock.now += 100.0  # what the stores and the indexes cost, apart from the embedding
+        return store
+
+    monkeypatch.setattr(assistant, "build_knowledge", slow_stores)
+    report, _ = rag_eval.run_evaluation(gold_of(GOLD[:2]), corpus, {"slow": Slow()}, resamples=20)
+    assert report["timing"]["slow"]["chunks_seconds"] == pytest.approx(3.0)
+
+
+def test_each_model_is_released_before_the_next_one_is_loaded(corpus, gold_of, monkeypatch):
+    import gc, weakref
+
+    live, most_at_once, retrievers, found_alive = set(), [0], [], []
+
+    class Watched(rag_eval.Retriever):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            retrievers.append(weakref.ref(self))
+
+    class Tracked(BagEmbeddings):
+        def __init__(self, name):
+            super().__init__()
+            self.name = name
+
+        def load(self):
+            gc.collect()
+            found_alive.append(sum(ref() is not None for ref in retrievers))  # what the models before this one left
+            live.add(self.name)
+            most_at_once[0] = max(most_at_once[0], len(live))
+
+        def release(self):
+            live.discard(self.name)
+
+    monkeypatch.setattr(rag_eval, "Retriever", Watched)
+    embedders = {name: Tracked(name) for name in ("a", "b", "c")}
+    report, _ = rag_eval.run_evaluation(gold_of(GOLD[:2]), corpus, embedders, resamples=20)
+    assert list(report["models"]) == ["a", "b", "c"]
+    assert most_at_once[0] == 1 and live == set()  # never two models at once, and none kept at the end
+    assert found_alive == [0, 0, 0]  # the search structures of a model are dropped too
+    json.dumps(report)  # what is kept is data
 
 
 def test_without_a_reranker_that_search_is_left_out(corpus, gold_of):
@@ -575,6 +706,71 @@ def test_run_writes_the_report_and_every_number(pdfs, gold_file, tmp_path, bag, 
     assert markdown.read_text(encoding="utf-8").strip() == out.strip()
     report = json.loads(data.read_text(encoding="utf-8"))
     assert report["questions"] == 5 and set(report["models"]) == {"bag-a", "bag-b"}
+
+
+def test_run_makes_the_folder_of_its_reports(pdfs, gold_file, tmp_path, bag):
+    # evaluation/results/ is in .gitignore, so the documented command meets a folder that does not exist
+    markdown, data = tmp_path / "results" / "deeper" / "report.md", tmp_path / "results" / "results.json"
+    code = rag_eval.main(["run", gold_file, "--docs", pdfs, "--resamples", "50", "--markdown", str(markdown),
+                          "--json", str(data)])
+    assert code == 0
+    assert markdown.read_text(encoding="utf-8").startswith("# Retrieval quality")
+    assert json.loads(data.read_text(encoding="utf-8"))["questions"] == 5
+    assert [p.name for p in markdown.parent.iterdir()] == ["report.md"]  # no temporary file is left
+
+
+def test_a_report_path_that_cannot_be_a_file_is_refused_before_the_run(pdfs, gold_file, tmp_path, bag, capsys,
+                                                                       monkeypatch):
+    ran = []
+    monkeypatch.setattr(rag_eval, "run_evaluation", lambda *args, **kwargs: ran.append(1))
+    folder, file = tmp_path / "a-folder", tmp_path / "a-file"
+    folder.mkdir()
+    file.write_text("x", encoding="utf-8")
+    for path, said in ((folder, "is a folder; give a file name"), (file / "report.md", "Cannot write")):
+        assert rag_eval.main(["run", gold_file, "--docs", pdfs, "--json", str(path)]) == 2
+        assert said in capsys.readouterr().err
+    assert ran == []  # an hour of work is not spent on a report that could not be saved
+
+
+def test_a_report_is_written_whole_or_not_at_all(tmp_path):
+    path = tmp_path / "report.md"
+    rag_eval.write_report(str(path), "old report")
+    assert path.read_text(encoding="utf-8") == "old report\n"
+
+    class Stopped:  # the run is stopped while the new report is being written
+        def __add__(self, other):
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        rag_eval.write_report(str(path), Stopped())
+    assert path.read_text(encoding="utf-8") == "old report\n"  # the report that was there is still whole
+    assert [p.name for p in tmp_path.iterdir()] == ["report.md"]
+
+
+def test_a_report_that_is_being_written_is_not_seen_and_two_runs_do_not_mix_their_reports(tmp_path):
+    import threading
+
+    path = str(tmp_path / "report.md")
+    rag_eval.write_report(path, "old report")
+    opened, go = threading.Event(), threading.Event()
+
+    class NotReadyYet:  # text that waits for the test, at the moment when the writer already has its file open
+        def __add__(self, other):
+            opened.set()
+            assert go.wait(10)
+            return "first, short" + other
+
+    first = threading.Thread(target=rag_eval.write_report, args=(path, NotReadyYet()))
+    first.start()
+    assert opened.wait(10)
+    with open(path, encoding="utf-8") as handle:
+        assert handle.read() == "old report\n"  # a reader meets the report that was there, not an empty file
+    rag_eval.write_report(path, "second report, which is longer " * 100)  # another run finishes in the meantime
+    go.set()
+    first.join(10)
+    with open(path, encoding="utf-8") as handle:
+        assert handle.read() == "first, short\n"  # the one that finished last is there, whole: no part of the other
+    assert [p.name for p in tmp_path.iterdir()] == ["report.md"]
 
 
 def test_run_refuses_a_gold_set_whose_evidence_is_not_in_the_chunks(pdfs, tmp_path, bag, capsys):

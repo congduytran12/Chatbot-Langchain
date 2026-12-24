@@ -178,6 +178,7 @@ def test_a_model_without_a_passage_prefix_gets_its_passages_as_they_are(monkeypa
 
 def test_the_embedding_model_is_a_setting_with_a_safe_fallback(monkeypatch, caplog):
     chosen = {}
+    _fake_fastembed(monkeypatch, [])  # a chosen model is loaded when it is chosen, so there has to be something to load
     monkeypatch.setattr(utils, "setting", lambda name: chosen.get(name))
     monkeypatch.setattr(utils, "embedding_model_problem", lambda name, supported=None: "nope" if name == "bad/model" else None)
     utils.configure_embedding_model.clear()
@@ -190,3 +191,128 @@ def test_the_embedding_model_is_a_setting_with_a_safe_fallback(monkeypatch, capl
     with caplog.at_level("WARNING"):
         assert utils.configure_embedding_model().model_name == utils.DEFAULT_EMBEDDING_MODEL
     utils.configure_embedding_model.clear()
+
+
+class _Recorder:
+    """Stands in for the logger of utils and keeps what was logged, as it would be printed."""
+
+    def __init__(self):
+        self.lines = []
+
+    def warning(self, message, *args):
+        self.lines.append(message % args)
+
+
+def test_a_chosen_model_that_cannot_be_loaded_is_replaced_by_the_default(monkeypatch):
+    import sys, types
+    import numpy as np
+
+    loaded = []
+
+    class OnlyTheDefaultLoads:
+        def __init__(self, model_name):
+            if model_name != utils.DEFAULT_EMBEDDING_MODEL:
+                raise OSError("could not download %s" % model_name)  # what a download that fails looks like
+            loaded.append(model_name)
+
+        def embed(self, texts):
+            return (np.array([1.0]) for _ in texts)
+
+        passage_embed = query_embed = embed
+
+    log = _Recorder()
+    monkeypatch.setitem(sys.modules, "fastembed", types.SimpleNamespace(TextEmbedding=OnlyTheDefaultLoads))
+    monkeypatch.setattr(utils, "logger", log)
+    monkeypatch.setattr(utils, "setting", lambda name: "big/model" if name == "EMBEDDING_MODEL" else None)
+    monkeypatch.setattr(utils, "embedding_model_problem", lambda name, supported=None: None)  # a model fastembed lists
+    utils.configure_embedding_model.clear()
+    try:
+        embeddings = utils.configure_embedding_model()
+        assert embeddings.model_name == utils.DEFAULT_EMBEDDING_MODEL
+        assert embeddings.embed_documents(["abc"]) == [[1.0]]  # the visitor's files are indexed, with the default
+        assert loaded == [utils.DEFAULT_EMBEDDING_MODEL]
+        assert len(log.lines) == 1  # the owner is told which model failed, why, and what is used instead
+        assert "big/model" in log.lines[0] and "OSError: could not download big/model" in log.lines[0]
+        assert log.lines[0].endswith("using %s instead" % utils.DEFAULT_EMBEDDING_MODEL)
+    finally:
+        utils.configure_embedding_model.clear()
+
+
+def test_a_chosen_model_that_loads_is_kept_and_already_loaded(monkeypatch):
+    import sys, types
+
+    loads = []
+
+    class Loads:
+        def __init__(self, model_name):
+            loads.append(model_name)
+
+    log = _Recorder()
+    monkeypatch.setitem(sys.modules, "fastembed", types.SimpleNamespace(TextEmbedding=Loads))
+    monkeypatch.setattr(utils, "logger", log)
+    monkeypatch.setattr(utils, "setting", lambda name: "big/model" if name == "EMBEDDING_MODEL" else None)
+    monkeypatch.setattr(utils, "embedding_model_problem", lambda name, supported=None: None)
+    utils.configure_embedding_model.clear()
+    try:
+        embeddings = utils.configure_embedding_model()
+        assert embeddings.model_name == "big/model" and loads == ["big/model"] and log.lines == []
+        assert embeddings.model is embeddings.model and loads == ["big/model"]  # loaded once, in configure
+    finally:
+        utils.configure_embedding_model.clear()
+
+
+def test_sessions_that_ask_for_the_model_at_the_same_moment_load_it_once(monkeypatch):
+    import sys, threading, time, types
+
+    loads = []
+
+    class SlowToLoad:
+        def __init__(self, model_name):
+            time.sleep(0.05)  # long enough for every thread to arrive while the first one is still loading
+            loads.append(model_name)
+
+    monkeypatch.setitem(sys.modules, "fastembed", types.SimpleNamespace(TextEmbedding=SlowToLoad))
+    embeddings = utils.FastEmbedEmbeddings("some-model")
+    arrive_together, got = threading.Barrier(8), []
+
+    def ask():
+        arrive_together.wait()
+        got.append(embeddings.model)
+
+    threads = [threading.Thread(target=ask) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert loads == ["some-model"]
+    assert len(got) == 8 and len({id(model) for model in got}) == 1  # and all of them got that one
+
+
+def test_a_released_model_can_be_freed_and_is_loaded_again_when_needed(monkeypatch):
+    import gc, sys, types, weakref
+
+    loads = []
+
+    class Model:
+        def __init__(self, model_name):
+            loads.append(model_name)
+
+    monkeypatch.setitem(sys.modules, "fastembed", types.SimpleNamespace(TextEmbedding=Model))
+    embeddings = utils.FastEmbedEmbeddings("some-model")
+    assert loads == []
+    first = weakref.ref(embeddings.load())
+    assert loads == ["some-model"] and embeddings.load() is first()
+    embeddings.release()
+    gc.collect()
+    assert first() is None  # nothing keeps the model alive
+    assert embeddings.model is not None and loads == ["some-model", "some-model"]
+
+
+def test_fastembed_takes_a_list_of_queries_and_gives_the_reranker_scores_as_floats():
+    fastembed = pytest.importorskip("fastembed")
+    import inspect
+    from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+    # FastEmbedEmbeddings.embed_query passes a list of one query, and make_reranker reads one float for each text
+    assert "Iterable[str]" in str(inspect.signature(fastembed.TextEmbedding.query_embed).parameters["query"].annotation)
+    assert "float" in str(inspect.signature(TextCrossEncoder.rerank).return_annotation)
