@@ -66,7 +66,7 @@ Keys are read on the server and are never typed into the page. A public app with
 
 ### Embedding model of the uploaded files
 
-Uploaded PDFs are searched with a local [fastembed](https://github.com/qdrant/fastembed) embedding model: `BAAI/bge-small-en-v1.5` unless `EMBEDDING_MODEL` is set (an environment variable or a secret, like the keys; restart the app after changing it). It is English-only; for documents or questions in other languages, [`evaluation/README.md`](evaluation/README.md) lists the multilingual models the app can use and a tool that measures, on your own PDFs, whether one of them finds the right passages better. Models that need a prefix on queries and passages get it from the app, and a model it cannot use correctly is named in the log and the default is used.
+Uploaded PDFs are searched with a local [fastembed](https://github.com/qdrant/fastembed) embedding model: `BAAI/bge-small-en-v1.5` unless `EMBEDDING_MODEL` is set (an environment variable or a secret, like the keys; restart the app after changing it). It is English-only; for documents or questions in other languages, [`evaluation/README.md`](evaluation/README.md) lists the multilingual models the app can use and a tool that measures, on your own PDFs, whether one of them finds the right passages better. Models that need a prefix on queries and passages get it from the app, and a model it cannot use correctly, or cannot load, is named in the log and the default is used.
 
 ### Run
 
