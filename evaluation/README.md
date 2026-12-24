@@ -6,7 +6,7 @@ It reads the PDFs and cuts them into chunks with the app's own code, and the sea
 
 **This repository holds no results.** The measurement has to be made on your own PDFs and your own questions, and it has not been run on any real PDF yet. The synthetic example below only shows that the commands work.
 
-Run everything from the repository root (`pip install -r requirements.txt` first). The first run of a model downloads it from Hugging Face, so it needs the internet.
+Run everything from the repository root (`pip install -r requirements.txt` first). The first run of a model downloads it from Hugging Face, so it needs the internet. A PDF that is damaged or protected by a password stops the command with its name (the app skips such a file and says so in the sidebar); open it, save a copy without the password or remove it from the folder.
 
 ## 1. Write the gold set
 
@@ -52,6 +52,8 @@ python -m tools.rag_eval run evaluation/gold.jsonl --docs evaluation/pdfs \
     --markdown evaluation/results/report.md --json evaluation/results/results.json
 ```
 
+The folder of `--markdown` and `--json` is made when it is not there (a fresh checkout has no `evaluation/results/`), and a path that cannot be used (it names a folder, or its folder cannot be made) is refused before the run starts, not after it. A report is written whole or not at all, so a run that is stopped, or two runs that write the same file, never leave half a report; the report that was there stays until the new one is complete.
+
 It searches in these ways and scores each:
 
 | Search | What it is |
@@ -71,7 +73,7 @@ python -m tools.rag_eval run evaluation/gold.jsonl --docs evaluation/pdfs \
     --reranker BAAI/bge-reranker-v2-m3-int8
 ```
 
-The models must be ones fastembed lists, and the tool refuses one that needs query and passage prefixes it does not add (see "Using a result in the app"). `--reranker` takes a fastembed cross-encoder. `BAAI/bge-reranker-v2-m3-int8` (0.57 GB, Apache-2.0) is the INT8 build of a multilingual one; `jinaai/jina-reranker-v2-base-multilingual` (1.11 GB) is licensed CC-BY-NC-4.0, which excludes commercial use.
+The models are loaded and scored one after the other, and each is released before the next is loaded, so the run needs the memory of the largest model and not of all of them together. The models must be ones fastembed lists, and the tool refuses one that needs query and passage prefixes it does not add (see "Using a result in the app"). `--reranker` takes a fastembed cross-encoder. `BAAI/bge-reranker-v2-m3-int8` (0.57 GB, Apache-2.0) is the INT8 build of a multilingual one; `jinaai/jina-reranker-v2-base-multilingual` (1.11 GB) is licensed CC-BY-NC-4.0, which excludes commercial use.
 
 **Try it first on the synthetic example** (an invented cafe's handbook of 4 pages, with 12 English questions and 4 Vietnamese ones about the same pages):
 
@@ -87,7 +89,7 @@ It has only 4 chunks, so the model is given every one of them and `hit@4` is alw
 - The figures in brackets are 95% bootstrap intervals over the questions (2,000 resamples, a fixed seed, so a run can be repeated). With 50 questions an interval of about 13 points either side of a hit rate of 60 to 70% is normal: two searches whose intervals overlap are not shown to differ.
 - **`hit@4 vs mmr`** is the difference to the app's search on the *same* questions, with its own interval. It is narrower than the intervals of the two searches because the questions are the same. If it contains 0, these questions cannot tell the two searches apart.
 - An interval such as `[100–100]` only says that every question was found. The true rate can still be lower: when n questions are all found, a 95% bound for the share that would be missed is about 3/n.
-- `ms` is the time of the search itself on the machine that ran the report; the first line of each table says how long embedding the chunks and one question took. Both matter: the app embeds every PDF in memory each time the uploaded files change, so a model that is slow or large makes each upload slower.
+- `ms` is the time of the search itself on the machine that ran the report; the first line of each table says how long embedding the chunks and one question took (the model's own time, with loading or downloading the model, and building the search structures, left out). Both matter: the app embeds every PDF in memory each time the uploaded files change, so a model that is slow or large makes each upload slower.
 - The last line of each table lists the questions the app's search does not give the model. Read them: open the page with `extract` and see why. Wording that shares nothing with the PDF, a table that was cut into pieces, or a phrase that appears on several pages are different problems with different remedies (`CHUNK_SIZE` and `CHUNK_OVERLAP` in `assistant.py` are the knobs for the cutting).
 
 **Decide the rule before you run.** For example: switch only if the interval of `hit@4 vs mmr` lies above 0 and the cost in memory, start-up and upload time is acceptable; a tie goes to the simpler one. A rule fixed afterwards bends towards the result.
@@ -111,7 +113,7 @@ For each question a model answers with the app's own prompt from the first 4 pas
 
 ## 5. Using a result in the app
 
-**Embedding model.** The app reads `EMBEDDING_MODEL` (an environment variable or a secret, like the keys; on Streamlit Community Cloud in the app's Settings > Secrets) and uses `BAAI/bge-small-en-v1.5` when it is not set. The model is loaded once when the app starts, so restart the app after changing it. There is no saved index to rebuild: the app embeds the uploaded files in memory. A model the app cannot use correctly is named in the log and the default is used instead.
+**Embedding model.** The app reads `EMBEDDING_MODEL` (an environment variable or a secret, like the keys; on Streamlit Community Cloud in the app's Settings > Secrets) and uses `BAAI/bge-small-en-v1.5` when it is not set. The model is loaded once, when the first files or websites are read, so restart the app after changing it. There is no saved index to rebuild: the app embeds the uploaded files in memory. A model the app cannot use correctly, or cannot load (its download fails, or there is too little memory for it), is named in the log and the default is used instead, until the app restarts.
 
 These are the fastembed 0.10.0 models the app can use and that are not English-only, with the size, languages and licence fastembed lists for them:
 
