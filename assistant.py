@@ -20,6 +20,8 @@ SOURCES_NOTE = ("\n\nThe numbered sources below may help. Use them when they are
 MAX_HISTORY = 20  # messages of the conversation sent to the model
 KNOWLEDGE_PASSAGES = 4  # chunks taken from the uploaded files and websites
 FETCH_PASSAGES = 10  # chunks the choice is made from (maximal marginal relevance)
+CHUNK_SIZE = 1000  # characters per chunk of an uploaded file or website
+CHUNK_OVERLAP = 200
 WEB_RESULTS = 4
 # general web engines only: the default "auto" also asks Wikipedia and others, which answer a question like "current CEO
 # of Netflix" with the physics of electric current
@@ -65,23 +67,29 @@ def passage(label, text, kind):
     return {"label": label, "text": text.strip()[:PASSAGE_CHARS], "kind": kind}
 
 
+def split_documents(docs):
+    """The chunks the uploaded files' pages and the websites' text are stored as."""
+    return RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP).split_documents(docs)
+
+
 def build_knowledge(docs, embeddings):
     """A searchable store of the uploaded files' pages and the websites' text, or None when there is nothing."""
-    splits = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200).split_documents(docs)
+    splits = split_documents(docs)
     return InMemoryVectorStore.from_documents(splits, embeddings) if splits else None
+
+
+def document_passage(doc):
+    """The passage a stored chunk becomes: labelled with the file and page, or with the website."""
+    source = doc.metadata.get("source", "")
+    name = os.path.basename(str(source)) or str(source)
+    if "page" in doc.metadata:
+        return passage("%s, page %s" % (name, int(doc.metadata["page"]) + 1), doc.page_content, "document")
+    return passage(str(source), doc.page_content, "website")
 
 
 def search_knowledge(store, query):
     found = store.max_marginal_relevance_search(query, k=KNOWLEDGE_PASSAGES, fetch_k=FETCH_PASSAGES)
-    result = []
-    for doc in found:
-        source = doc.metadata.get("source", "")
-        name = os.path.basename(str(source)) or str(source)
-        if "page" in doc.metadata:
-            result.append(passage("%s, page %s" % (name, int(doc.metadata["page"]) + 1), doc.page_content, "document"))
-        else:
-            result.append(passage(str(source), doc.page_content, "website"))
-    return result
+    return [document_passage(doc) for doc in found]
 
 
 def web_label(title, href):

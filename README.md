@@ -64,6 +64,10 @@ GEMINI_API_KEY = "..."
 
 Keys are read on the server and are never typed into the page. A public app with shared keys lets visitors use your quota, so give each key a spending limit.
 
+### Embedding model of the uploaded files
+
+Uploaded PDFs are searched with a local [fastembed](https://github.com/qdrant/fastembed) embedding model: `BAAI/bge-small-en-v1.5` unless `EMBEDDING_MODEL` is set (an environment variable or a secret, like the keys; restart the app after changing it). It is English-only; for documents or questions in other languages, [`evaluation/README.md`](evaluation/README.md) lists the multilingual models the app can use and a tool that measures, on your own PDFs, whether one of them finds the right passages better. Models that need a prefix on queries and passages get it from the app, and a model it cannot use correctly is named in the log and the default is used.
+
 ### Run
 
 ```shell
@@ -105,6 +109,12 @@ ollama pull llama3.2:3b && python -m pytest tests/test_live.py -v   # local Olla
 
 It checks a plain reply, token streaming and, with Groq, a document question answered through the real embeddings and model.
 
+The tests of `tools/rag_eval.py` (below) need no key or download: they use a hashing embedder and PDFs made by the test itself.
+
+## Measuring the search of the PDFs
+
+`tools/rag_eval.py` takes questions you write about your own PDFs and tells how often each way of searching puts the passage with the answer among the first 1, 4 and 10 results, with intervals that show how much 40 to 50 questions can tell. It reads and cuts the PDFs with the app's own code and calls the app's own search, and it can compare embedding models, keyword search, a hybrid of both and a reranker, and (optionally) check the answers a model gives from the passages against them. `python -m tools.rag_eval run evaluation/gold.example.jsonl --docs evaluation/example` shows the commands on a synthetic example. No results are published here, since they depend on your PDFs: how to write the questions and read the report is in [`evaluation/README.md`](evaluation/README.md).
+
 ## Project layout
 
 ```
@@ -114,6 +124,8 @@ providers.py              the failover chat model (Groq, OpenRouter, Gemini, Clo
 utils.py                  which providers to use, chat history, embeddings
 streaming.py              streams tokens to the page
 tools/keep_awake.py       wakes the hosted app when it has gone to sleep (used by the keep-awake workflow)
+tools/rag_eval.py         measures how well the search of the uploaded PDFs finds the answering passage
+evaluation/               how to use that tool, and a synthetic example (handbook.pdf and gold.example.jsonl)
 tests/                    pytest
 Dockerfile, docker-compose.yml
 ```

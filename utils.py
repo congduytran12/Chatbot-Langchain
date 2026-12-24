@@ -194,16 +194,50 @@ def print_qa(usecase, question, answer):
     logger.info(log_str.format(getattr(usecase, "__name__", usecase), question, answer))
 
 
+DEFAULT_EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
+RETRIEVAL_TASK = "Given a web search query, retrieve relevant passages that answer the query"  # the example of Qwen's card
+# Models that expect fixed text before a query and before a passage (the model cards say which), as
+# (query prefix, passage prefix). fastembed adds none of it, so FastEmbedEmbeddings does.
+EMBEDDING_PREFIXES = {
+    "intfloat/multilingual-e5-large": ("query: ", "passage: "),
+    "google/embeddinggemma-300m": ("task: search result | query: ", "title: none | text: "),
+    "Qwen/Qwen3-Embedding-0.6B": ("Instruct: %s\nQuery:" % RETRIEVAL_TASK, ""),
+    "Qwen/Qwen3-Embedding-0.6B-Q": ("Instruct: %s\nQuery:" % RETRIEVAL_TASK, ""),
+}
+
+
+def embedding_model_problem(name, supported=None):
+    """Why the app cannot use the fastembed model `name`, or None when it can: it must be one fastembed lists, and either
+    be listed as needing no prefixes or be one whose prefixes are in EMBEDDING_PREFIXES. `supported` is fastembed's list
+    of models (what TextEmbedding.list_supported_models() returns), read from fastembed when not given."""
+    try:
+        if supported is None:
+            from fastembed import TextEmbedding
+            supported = TextEmbedding.list_supported_models()
+    except Exception as error:
+        return "the list of fastembed models could not be read (%s)" % type(error).__name__
+    info = next((m for m in supported if m.get("model") == name), None)
+    if info is None:
+        return "fastembed does not list it"
+    if name in EMBEDDING_PREFIXES:
+        return None
+    if "prefixes for queries/documents: not " in (info.get("description") or "").lower():  # "not necessary"
+        return None
+    return "it may need query and passage prefixes that this app does not add"
+
+
 class FastEmbedEmbeddings(Embeddings):
     """Local embeddings with fastembed (ONNX, no GPU or API key needed).
 
     LangChain's own wrapper compares version strings as text ("0.10.0" < "0.2.0") and refuses to
     start with fastembed 0.10 or newer, so a small wrapper is used instead. The model is loaded
-    on first use, which keeps the pages that do not need it quick to open.
+    on first use, which keeps the pages that do not need it quick to open. Models that need a prefix on queries
+    and passages (EMBEDDING_PREFIXES) get it here.
     """
 
-    def __init__(self, model_name="BAAI/bge-small-en-v1.5"):
+    def __init__(self, model_name=DEFAULT_EMBEDDING_MODEL):
         self.model_name = model_name
+        self.query_prefix, self.passage_prefix = EMBEDDING_PREFIXES.get(model_name, ("", ""))
         self._model = None
 
     @property
@@ -213,16 +247,28 @@ class FastEmbedEmbeddings(Embeddings):
             self._model = TextEmbedding(model_name=self.model_name)
         return self._model
 
+    # passage_embed and query_embed are fastembed's own entry points for the two kinds of text. For most models they
+    # are embed(); a model with a separate way of reading queries (jina-embeddings-v3 has a task for each) is
+    # only given the right one through them.
     def embed_documents(self, texts):
-        return [vector.tolist() for vector in self.model.embed(list(texts))]
+        return [vector.tolist() for vector in self.model.passage_embed([self.passage_prefix + t for t in texts])]
 
     def embed_query(self, text):
-        return next(iter(self.model.embed([text]))).tolist()
+        return next(iter(self.model.query_embed([self.query_prefix + text]))).tolist()
 
 
 @st.cache_resource
 def configure_embedding_model():
-    return FastEmbedEmbeddings(model_name="BAAI/bge-small-en-v1.5")
+    """The embedding model of the uploaded files: EMBEDDING_MODEL (a model fastembed lists) or the default. A model the
+    app cannot use correctly is reported in the log and replaced by the default."""
+    name = setting("EMBEDDING_MODEL") or DEFAULT_EMBEDDING_MODEL
+    if name != DEFAULT_EMBEDDING_MODEL:
+        problem = embedding_model_problem(name)
+        if problem:
+            logger.warning("EMBEDDING_MODEL %s is not used (%s); using %s instead", name, problem,
+                           DEFAULT_EMBEDDING_MODEL)
+            name = DEFAULT_EMBEDDING_MODEL
+    return FastEmbedEmbeddings(model_name=name)
 
 
 def sync_st_session():
