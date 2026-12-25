@@ -6,3 +6,7 @@ venv/
 .streamlit/secrets.toml
 tmp/
 .pytest_cache/
+# the gold set and results of tools/rag_eval.py: they are about your own PDFs
+evaluation/gold.jsonl
+evaluation/pdfs/
+evaluation/results/
