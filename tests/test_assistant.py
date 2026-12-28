@@ -134,6 +134,20 @@ def test_the_system_prompt_says_what_the_app_can_do():
     assert with_passages.startswith(assistant.SYSTEM) and assistant.SOURCES_NOTE.strip() in with_passages
 
 
+def test_the_prompt_ties_the_reply_language_to_the_latest_message_whatever_the_sources_say():
+    """A model answered "What can you do?" in Spanish: the reply language is pinned to the latest message, for the
+    conversation, the passages and the instructions themselves (a model cannot be tested here, only what it is told)."""
+    system = assistant.build_messages([], "What can you do?", [])[0].content
+    assert "in the language of the user's latest message" in system
+    assert "even when earlier messages, the passages or these instructions are in another language" in system
+    assert "too short to tell" in system and "or English when there is none" in system  # a fallback for "ok" or "42"
+    with_passages = assistant.build_messages([], "x", [assistant.passage("a", "b", "web")])[0].content
+    note = with_passages.split(assistant.SYSTEM, 1)[1]
+    assert "may be in another language than the question" in note and "answer in the language of the question" in note
+    # the language rule sits in the part every question gets, ahead of the passages
+    assert with_passages.index("latest message") < with_passages.index("[1] a")
+
+
 def test_sources_are_described_with_counts():
     assert assistant.describe_sources(False, 0, 0) == []
     assert assistant.describe_sources(True, 1, 2) == ["Web search", "1 PDF", "2 websites"]
