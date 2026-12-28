@@ -9,14 +9,18 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from utils import strip_think
 
-SYSTEM = ("You are a friendly, helpful assistant in a chat app. Use the conversation so far to answer, and reply in "
-          "the language the user writes in. In the app's sidebar the user can turn on web search, upload PDF files and "
-          "add websites; when they do, you are given passages from them. You cannot open links or files yourself and "
-          "you have no live information otherwise: when a question needs something you were not given (a document, a "
-          "page, today's news), say so and suggest adding it in the sidebar instead of guessing.")
+SYSTEM = ("You are a friendly, helpful assistant in a chat app. Use the conversation so far to answer. Always write "
+          "your reply in the language of the user's latest message, even when earlier messages, the passages or these "
+          "instructions are in another language; if that message is too short to tell (a single word or a number), "
+          "keep the language of the conversation so far, or English when there is none. In the app's sidebar the user "
+          "can turn on web search, upload PDF files and add websites; when they do, you are given passages from them. "
+          "You cannot open links or files yourself and you have no live information otherwise: when a question needs "
+          "something you were not given (a document, a page, today's news), say so and suggest adding it in the "
+          "sidebar instead of guessing.")
 SOURCES_NOTE = ("\n\nThe numbered sources below may help. Use them when they are relevant and cite them like [1] or "
                 "[2]. If they do not contain the answer, say so, then answer from your own knowledge and mark that "
-                "part as not coming from the sources.\n\n")
+                "part as not coming from the sources. The sources may be in another language than the question: "
+                "still answer in the language of the question.\n\n")
 MAX_HISTORY = 20  # messages of the conversation sent to the model
 KNOWLEDGE_PASSAGES = 4  # chunks taken from the uploaded files and websites
 FETCH_PASSAGES = 10  # chunks the choice is made from (maximal marginal relevance)
