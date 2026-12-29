@@ -10,10 +10,10 @@ A single chat page built with [LangChain](https://www.langchain.com/) and [Strea
 
 One conversation, with the sources you turn on in the sidebar:
 
-- **Chat**: talks to the model and remembers the conversation (kept per browser session, not shared between users). "New conversation" starts afresh.
+- **Chat**: talks to the model and remembers the conversation (kept per browser session, not shared between users). "Stop" under an answer that is being written ends it and keeps what was written (marked as stopped, and part of what the model remembers); so does a new question typed meanwhile. "New conversation" starts afresh.
 - **Search the web**: looks the question up on DuckDuckGo and answers from what it finds.
 - **Upload PDF files**: ask questions about your documents.
-- **Add a website**: the page's text is read and searched (through r.jina.ai).
+- **Add a website**: the page's text is read and searched (through r.jina.ai). Type the address and press Enter, or the button.
 
 The page starts with four example questions to click (they change with the sources that are on), and a line under the title says which sources the next answer will use (the sidebar is hidden on a phone). A PDF with no text, such as a scan, or a website that cannot be read is reported in the sidebar and not counted (for a website, a "Read the sources again" button tries it once more). Under every answer there are 👍/👎 buttons: the rating is written to the app's log (with the first 80 characters of the question and who answered, so the owner can read it in the logs of the hosting) and added to the downloaded chat. Ratings are not kept anywhere else (there is no database).
 
@@ -100,7 +100,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-The tests do not need Ollama or a key: they check that the page loads (with providers, with only Ollama, and with neither), the provider failover against a local fake server (429, errors, empty and broken answers, streaming), the single page end to end with that server (conversation memory, web search, websites, a failing provider, the example questions, the line of sources, PDFs without text, the 👍/👎 ratings), the passages and prompt, the reasoning filter and the PDF loading. The tests of `tools/keep_awake.py` run against a local imitation of the sleep page and need Playwright and a browser (`pip install playwright && playwright install chromium`, or set `CHROME_PATH`); they are skipped without them. `tests/test_live.py` talks to a real model and is skipped unless one is available:
+The tests do not need Ollama or a key: they check that the page loads (with providers, with only Ollama, and with neither), the provider failover against a local fake server (429, errors, empty and broken answers, streaming), the single page end to end with that server (conversation memory, web search, websites, a failing provider, the example questions, the line of sources, PDFs without text, the 👍/👎 ratings, an answer stopped half way), the passages and prompt, the reasoning filter and the PDF loading. The tests of `tools/keep_awake.py` run against a local imitation of the sleep page and need Playwright and a browser (`pip install playwright && playwright install chromium`, or set `CHROME_PATH`); they are skipped without them. `tests/test_live.py` talks to a real model and is skipped unless one is available:
 
 ```shell
 GROQ_API_KEY=gsk_... python -m pytest tests/test_live.py -v   # Groq (GROQ_TEST_MODEL picks the model); the other providers' keys run the failover test too

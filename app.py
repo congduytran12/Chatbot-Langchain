@@ -14,6 +14,7 @@ st.caption("Ask anything. In the sidebar you can turn on web search, upload PDFs
            "use them and show where they came from.")
 
 GREETING = "How can I help you?"
+STOP_LABEL = ":stop_button: Stop"
 
 
 def show_sources(passages, notes=()):
@@ -116,6 +117,23 @@ def show_rating(idx):
     st.feedback("thumbs", key="feedback_%d" % idx, on_change=rate_answer, args=(idx,))
 
 
+def settle_pending(messages, history):
+    """Keep an answer that was cut short. While an answer is written, st.session_state["_pending"] holds its question
+    and the text so far. The "Stop" button, the Stop of Streamlit and a new question typed meanwhile all end that run
+    half way, so the next run finds it here: the text written so far becomes the answer, marked as stopped (and joins the
+    conversation the model sees). A question that got no text at all is taken back, as when no model could answer."""
+    pending = st.session_state.pop("_pending", None)
+    if not pending or not messages or messages[-1] != {"role": "user", "content": pending["question"]}:
+        return
+    partial = pending.get("partial", "").strip()
+    if not partial:
+        messages.pop()
+        return
+    messages.append({"role": "assistant", "content": partial, "sources": pending.get("sources", []),
+                     "by": pending.get("by", ""), "stopped": True})
+    utils.remember(history, pending["question"], partial)
+
+
 def sidebar():
     """The sources the visitor turned on: (use_web, uploaded files, websites)."""
     st.sidebar.header("Sources")
@@ -124,8 +142,10 @@ def sidebar():
     files = st.sidebar.file_uploader("Upload PDF files", type=["pdf"], accept_multiple_files=True)
 
     st.session_state.setdefault("websites", [])
-    url = st.sidebar.text_input("Add a website", placeholder="https://")
-    if st.sidebar.button(":heavy_plus_sign: Add website"):
+    with st.sidebar.form("add_website", border=False):  # a form, so that Enter in the box adds the website too
+        url = st.text_input("Add a website", placeholder="https://")
+        add = st.form_submit_button(":heavy_plus_sign: Add website")
+    if add:
         if url.startswith("http") and validators.url(url):
             if url not in st.session_state["websites"]:
                 st.session_state["websites"].append(url)
@@ -152,12 +172,13 @@ def sidebar():
 def main():
     utils.sync_st_session()
     llm = utils.configure_llm()
+    messages = st.session_state.setdefault("messages", [])
+    history = utils.get_history("chat")
+    settle_pending(messages, history)
     use_web, files, websites = sidebar()
     store = read_sources(files, websites)
     n_files, n_sites = show_active_sources(use_web, files, websites)
 
-    messages = st.session_state.setdefault("messages", [])
-    history = utils.get_history("chat")
     picked = st.session_state.pop("_picked", None)
     start = st.empty()  # the greeting and the examples; taken away as soon as the first question comes
     if not messages and picked is None:
@@ -168,6 +189,8 @@ def main():
         with st.chat_message(msg["role"]):
             st.write(msg["content"])
             show_sources(msg.get("sources", []))
+            if msg.get("stopped"):
+                st.caption("Stopped before the end.")
             if msg.get("by"):
                 st.caption("Answered by " + msg["by"])
             if msg["role"] == "assistant":
@@ -179,23 +202,32 @@ def main():
     start.empty()
     messages.append({"role": "user", "content": question})
     st.chat_message("user").write(question)
+    pending = st.session_state["_pending"] = {"question": question, "partial": "", "by": "", "sources": []}
     with st.chat_message("assistant"):
+        reply, stop = st.empty(), st.empty()
+        # no key: utils.sync_st_session() writes every keyed value back at the start of a run, which a button forbids
+        stop.button(STOP_LABEL, help="Stop the answer. What is written so far stays in the chat.")
         try:
-            with st.spinner("Looking at your sources..." if (store is not None or use_web) else "Thinking..."):
+            with reply.container(), st.spinner("Looking at your sources..." if (store is not None or use_web) else "Thinking..."):
                 passages, notes = assistant.gather(llm, history, question, store, use_web)
-            st_cb = StreamHandler(st.empty())
+            pending["sources"] = passages
+            st_cb = StreamHandler(reply, pending=pending, by=lambda: getattr(llm, "answered_by", ""))
             result = llm.invoke(assistant.build_messages(history, question, passages), {"callbacks": [st_cb]})
         except Exception as error:
+            st.session_state.pop("_pending", None)
             messages.pop()
             st.error("No model could answer right now (%s). Please try again in a moment." % type(error).__name__)
             utils.logger.warning("Answer failed: %s", error)
             return
+        finally:
+            stop.empty()  # also when the run is stopped or replaced: the button is only for an answer being written
         response = utils.strip_think(str(result.content))
         show_sources(passages, notes)
         by = getattr(llm, "answered_by", "")
         if by:
             st.caption("Answered by " + by)
         show_rating(len(messages))
+    st.session_state.pop("_pending", None)
     utils.remember(history, question, response)
     messages.append({"role": "assistant", "content": response, "sources": passages, "by": by})
     utils.print_qa("Chatbot", question, response)
