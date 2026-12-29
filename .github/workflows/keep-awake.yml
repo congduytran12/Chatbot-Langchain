@@ -1,6 +1,6 @@
 name: keep-awake
 
-# Streamlit Community Cloud puts an app to sleep after 12 hours without a visitor. Every 5 hours this opens the
+# Streamlit Community Cloud puts an app to sleep after 12 hours without a visitor. Every 3 hours this opens the
 # hosted app in a headless browser and, if it shows the sleep screen, clicks "Yes, get this app back up!".
 # A plain HTTP request would not do: only a real browser session counts as a visit.
 #
@@ -10,7 +10,7 @@ name: keep-awake
 
 on:
   schedule:
-    - cron: "17 */5 * * *"  # off the full hour, when GitHub's queue is busiest
+    - cron: "17 */3 * * *"  # off the full hour, when GitHub's queue is busiest
   workflow_dispatch:
 
 permissions:
