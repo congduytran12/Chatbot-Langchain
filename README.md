@@ -86,7 +86,7 @@ This starts the app, an Ollama server and a one-off job that downloads `llama3.2
 
 ## Keeping the hosted app awake
 
-Streamlit Community Cloud puts an app to sleep after 12 hours without a visitor, and the next visitor has to click "Yes, get this app back up!". The `keep-awake` workflow (`.github/workflows/keep-awake.yml`) opens the app in a headless browser every 5 hours with `tools/keep_awake.py` and clicks that button if the sleep screen is showing. A plain HTTP request is not enough: only a browser session counts as a visit.
+Streamlit Community Cloud puts an app to sleep after 12 hours without a visitor, and the next visitor has to click "Yes, get this app back up!". The `keep-awake` workflow (`.github/workflows/keep-awake.yml`) opens the app in a headless browser every 3 hours with `tools/keep_awake.py` and clicks that button if the sleep screen is showing. A plain HTTP request is not enough: only a browser session counts as a visit.
 
 - It visits `https://congduytran12-langchain-chatbots.streamlit.app`; set the repository variable `APP_URL` to use another address.
 - If the app is not up after 4 minutes the run fails (GitHub can email you about failed runs, depending on your notification settings), and a screenshot of what the browser saw is attached to the run.
