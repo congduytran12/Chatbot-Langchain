@@ -10,11 +10,13 @@ from langchain_core.embeddings import DeterministicFakeEmbedding
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from pypdf import PdfWriter
+from streamlit.delta_generator import DeltaGenerator
 from streamlit.testing.v1 import AppTest
 
 import assistant
 import providers
 import utils
+from streaming import StreamHandler
 from test_providers import Fake, answer
 
 APP = str(pathlib.Path(__file__).resolve().parent.parent / "app.py")
@@ -201,6 +203,13 @@ def last_reply(at):
     return at.chat_message[-1].markdown[0].value
 
 
+def add_website(at, url):
+    """Type an address in the sidebar box and press "Add website". The box is in a form, so its text only counts when
+    the button is pressed (or Enter): there is no run in between."""
+    at.sidebar.text_input[0].set_value(url)
+    next(b for b in at.sidebar.button if "Add website" in b.label).click().run()
+
+
 def test_the_page_answers_and_remembers_the_conversation(page):
     page.plan = {"/groq": lambda body: (200, {}, ["Hello ", "Duy."] if len(body["messages"]) == 2 else ["Your name is Duy."])}
     at = AppTest.from_file(APP, default_timeout=60).run()
@@ -241,8 +250,7 @@ def test_websites_are_read_once_and_searched(page, monkeypatch):
     monkeypatch.setattr(utils, "scrape_website", lambda url: reads.append(url) or "Streamlit apps run on Community Cloud. " * 30)
     monkeypatch.setattr(utils, "configure_embedding_model", lambda: DeterministicFakeEmbedding(size=16))
     at = AppTest.from_file(APP, default_timeout=60).run()
-    at.sidebar.text_input[0].set_value("https://example.com/docs").run()
-    next(b for b in at.sidebar.button if "Add website" in b.label).click().run()
+    add_website(at, "https://example.com/docs")
     at.chat_input[0].set_value("Where do apps run?").run()
     at.chat_input[0].set_value("And how long?").run()
     assert not at.exception, at.exception
@@ -255,11 +263,9 @@ def test_an_invalid_address_and_an_unreadable_site_are_reported(page, monkeypatc
     monkeypatch.setattr(utils, "scrape_website", lambda url: "")
     monkeypatch.setattr(utils, "configure_embedding_model", lambda: DeterministicFakeEmbedding(size=16))
     at = AppTest.from_file(APP, default_timeout=60).run()
-    at.sidebar.text_input[0].set_value("not a url").run()
-    next(b for b in at.sidebar.button if "Add website" in b.label).click().run()
+    add_website(at, "not a url")
     assert any("Invalid URL" in e.value for e in at.sidebar.error)
-    at.sidebar.text_input[0].set_value("https://down.example").run()
-    next(b for b in at.sidebar.button if "Add website" in b.label).click().run()
+    add_website(at, "https://down.example")
     assert any("Could not read https://down.example" in e.value for e in at.sidebar.error)
     at.chat_input[0].set_value("hi").run()
     assert not at.exception and last_reply(at) == "ok"  # the chat still works without sources
@@ -368,8 +374,7 @@ def test_the_page_says_which_sources_are_on(page, monkeypatch):
     assert badge_line(at) is None and any("No sources are on" in c.value for c in at.main.caption)
     at.sidebar.toggle[0].set_value(True).run()
     assert badge_line(at) == ":blue-badge[Web search]"
-    at.sidebar.text_input[0].set_value("https://example.com/docs").run()
-    next(b for b in at.sidebar.button if "Add website" in b.label).click().run()
+    add_website(at, "https://example.com/docs")
     assert badge_line(at) == ":blue-badge[Web search] :blue-badge[1 website]"
     at.sidebar.toggle[0].set_value(False).run()
     assert badge_line(at) == ":blue-badge[1 website]" and not any("No sources" in c.value for c in at.main.caption)
@@ -398,8 +403,7 @@ def test_sources_that_cannot_be_read_are_reported_and_not_counted(page, monkeypa
     at.sidebar.file_uploader[0].upload("scan.pdf", blank_pdf(), "application/pdf").run()
     assert not at.exception, at.exception
     assert [e.value for e in at.sidebar.error] == ["No text found in scan.pdf (scanned PDFs are not supported)"]
-    at.sidebar.text_input[0].set_value("https://down.example").run()
-    next(b for b in at.sidebar.button if "Add website" in b.label).click().run()
+    add_website(at, "https://down.example")
     assert {e.value for e in at.sidebar.error} == {"No text found in scan.pdf (scanned PDFs are not supported)",
                                                    "Could not read https://down.example"}
     assert badge_line(at) is None and any("No sources are on" in c.value for c in at.main.caption)
@@ -447,8 +451,7 @@ def test_a_website_that_was_down_can_be_read_again_with_one_click(page, monkeypa
     monkeypatch.setattr(utils, "scrape_website", lambda url: "Streamlit apps run on Community Cloud. " * 30 if site["up"] else "")
     monkeypatch.setattr(utils, "configure_embedding_model", lambda: DeterministicFakeEmbedding(size=16))
     at = AppTest.from_file(APP, default_timeout=60).run()
-    at.sidebar.text_input[0].set_value("https://flaky.example").run()
-    next(b for b in at.sidebar.button if "Add website" in b.label).click().run()
+    add_website(at, "https://flaky.example")
     assert [e.value for e in at.sidebar.error] == ["Could not read https://flaky.example"] and badge_line(at) is None
     site["up"] = True
     next(b for b in at.sidebar.button if b.label == "Read the sources again").click().run()
@@ -508,3 +511,152 @@ def test_ratings_do_not_survive_a_new_conversation_or_a_failed_answer(page):
     page.plan = {"/groq": lambda body: (500, {}, [])}
     at.chat_input[0].set_value("broken").run()
     assert len(at.feedback) == 1 and any("No model could answer" in e.value for e in at.error)
+
+
+# ---- stopping an answer, and adding a website with Enter ------------------------------------------------------
+
+class Box:
+    """Stands in for the place on the page where the answer is drawn."""
+
+    def __init__(self):
+        self.drawn = []
+
+    def markdown(self, text):
+        self.drawn.append(text)
+
+
+def test_the_stream_handler_keeps_the_text_on_screen_and_the_provider_for_a_stopped_answer():
+    box, pending = Box(), {"partial": "", "by": ""}
+    handler = StreamHandler(box, pending=pending, by=lambda: "groq")
+    handler.on_llm_new_token("<think>Let me")
+    assert pending["partial"] == "" and box.drawn[-1] == "_Thinking..._"  # the reasoning is neither shown nor kept
+    handler.on_llm_new_token(" see</think>Pa")
+    handler.on_llm_new_token("ris")
+    assert pending == {"partial": "Paris", "by": "groq"} and box.drawn[-1] == "Paris"
+    plain = StreamHandler(Box())  # without a pending dict it only draws, as before
+    plain.on_llm_new_token("Hi")
+    assert plain.pending is None and plain.container.drawn == ["Hi"]
+
+
+def test_the_text_is_kept_before_it_is_drawn_because_a_stop_interrupts_the_drawing():
+    class Interrupted(BaseException):  # what Streamlit raises inside the drawing call when a rerun is asked for
+        pass
+
+    class Breaking(Box):
+        def markdown(self, text):
+            raise Interrupted
+
+    pending = {"partial": ""}
+    with pytest.raises(Interrupted):
+        StreamHandler(Breaking(), pending=pending).on_llm_new_token("Paris is")
+    assert pending["partial"] == "Paris is"
+
+
+def stopped_state(at, partial="Paris is the capi", sources=()):
+    """What a run leaves behind when it is stopped while its answer is written: the question, and the text so far."""
+    at.session_state["messages"] = [{"role": "user", "content": "Tell me about Paris"}]
+    at.session_state["_pending"] = {"question": "Tell me about Paris", "partial": partial, "by": "groq",
+                                    "sources": list(sources)}
+
+
+def test_a_stopped_answer_stays_in_the_chat_marked_as_stopped(page):
+    page.plan = {"/groq": answer("ok")}
+    source = assistant.passage("France (https://f)", "Paris is the capital of France.", "web")
+    at = AppTest.from_file(APP, default_timeout=60)
+    stopped_state(at, sources=[source])
+    at.run()
+    assert not at.exception, at.exception
+    assert at.session_state["messages"][-1] == {"role": "assistant", "content": "Paris is the capi", "sources": [source],
+                                                "by": "groq", "stopped": True}
+    assert "_pending" not in at.session_state
+    assert last_reply(at) == "Paris is the capi"
+    captions = [c.value for c in at.chat_message[-1].caption]
+    assert "Stopped before the end." in captions and "Answered by groq" in captions
+    assert [type(m).__name__ for m in at.session_state["_history_chat"]] == ["HumanMessage", "AIMessage"]
+    assert at.session_state["_history_chat"][1].content == "Paris is the capi"
+    assert page.seen == []  # settling a stopped answer asks no model
+
+
+def test_the_download_of_the_chat_says_which_answer_was_stopped():
+    messages = [{"role": "user", "content": "A?"}, {"role": "assistant", "content": "a", "by": "groq", "stopped": True},
+                {"role": "user", "content": "B?"}, {"role": "assistant", "content": "b"}]
+    parts = assistant.transcript(messages).split("**You:**")
+    assert "*Stopped before the end* · *Answered by groq*" in parts[1]
+    assert "Stopped" not in parts[2]
+
+
+@pytest.mark.parametrize("partial", ["", "  \n"])
+def test_a_question_stopped_before_any_text_is_taken_back(page, partial):
+    page.plan = {"/groq": answer("ok")}
+    at = AppTest.from_file(APP, default_timeout=60)
+    stopped_state(at, partial=partial)
+    at.run()
+    assert not at.exception, at.exception
+    assert at.session_state["messages"] == [] and at.session_state["_history_chat"] == []
+    assert "_pending" not in at.session_state
+    assert at.chat_message[0].markdown[0].value == "How can I help you?"  # as for a new conversation
+
+
+def test_a_new_question_typed_while_an_answer_is_written_keeps_what_was_written(page):
+    page.plan = {"/groq": answer("London is on the Thames.")}
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    stopped_state(at)
+    at.chat_input[0].set_value("And London?").run()
+    assert not at.exception, at.exception
+    assert [(m["role"], m["content"], m.get("stopped")) for m in at.session_state["messages"]] == [
+        ("user", "Tell me about Paris", None), ("assistant", "Paris is the capi", True),
+        ("user", "And London?", None), ("assistant", "London is on the Thames.", None)]
+    sent = page.seen[-1][2]["messages"]
+    assert [m["content"] for m in sent[1:]] == ["Tell me about Paris", "Paris is the capi", "And London?"]
+
+
+def test_a_leftover_that_does_not_belong_to_the_conversation_is_dropped(page):
+    page.plan = {"/groq": answer("ok")}
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.session_state["_pending"] = {"question": "Gone", "partial": "text", "by": "", "sources": []}
+    at.run()  # the conversation was reset meanwhile: there is no such question to answer
+    assert not at.exception, at.exception
+    assert at.session_state["messages"] == [] and "_pending" not in at.session_state
+
+
+def test_the_stop_button_is_there_while_an_answer_is_written_and_gone_when_it_is_done(page, monkeypatch):
+    events, real_button = [], DeltaGenerator.button
+
+    def spy(self, label, *args, **kwargs):
+        if "Stop" in label:
+            events.append("stop button")
+        return real_button(self, label, *args, **kwargs)
+
+    def plan(body):
+        events.append("model asked")
+        return 200, {}, ["Hel", "lo."]
+
+    monkeypatch.setattr(DeltaGenerator, "button", spy)
+    page.plan = {"/groq": plan}
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert events == []  # no button before a question
+    at.chat_input[0].set_value("hi").run()
+    assert not at.exception, at.exception
+    assert events == ["stop button", "model asked"]  # on the page before the model is asked
+    assert not [b for b in at.button if "Stop" in b.label]  # and taken away with the answer
+    assert "_pending" not in at.session_state and "stopped" not in at.session_state["messages"][-1]
+    assert last_reply(at) == "Hello."
+
+
+def test_a_failed_answer_leaves_no_stop_button_and_nothing_pending(page):
+    page.plan = {"/groq": lambda body: (500, {}, [])}
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.chat_input[0].set_value("hi").run()
+    assert at.error and not at.exception
+    assert not [b for b in at.button if "Stop" in b.label]
+    assert "_pending" not in at.session_state and at.session_state["messages"] == []
+
+
+def test_the_website_box_and_its_button_are_one_form_so_that_enter_adds_the_website(page):
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    box = at.sidebar.text_input[0]
+    button = next(b for b in at.sidebar.button if "Add website" in b.label)
+    assert box.label == "Add a website" and box.placeholder == "https://"
+    assert box.proto.form_id == button.proto.form_id == "add_website"
+    assert not any(b.proto.form_id == "add_website" for b in at.sidebar.button if "Add website" not in b.label)
+

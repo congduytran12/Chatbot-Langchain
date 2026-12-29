@@ -179,6 +179,8 @@ def transcript(messages):
             continue
         lines = ["**Assistant:** " + msg["content"]]
         tags = []
+        if msg.get("stopped"):
+            tags.append("*Stopped before the end*")
         if msg.get("by"):
             tags.append("*Answered by %s*" % msg["by"])
         if msg.get("feedback") in RATINGS:

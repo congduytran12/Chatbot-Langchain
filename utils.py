@@ -294,4 +294,6 @@ def configure_embedding_model():
 
 def sync_st_session():
     for k, v in st.session_state.items():
+        if str(k).startswith("FormSubmitter:"):  # the submit button of a form: Streamlit forbids setting a button
+            continue
         st.session_state[k] = v
